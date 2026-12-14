@@ -38,6 +38,18 @@ python -m fr.compressible --dim 3 --equation ns --model sgs --sgs wale -- --n 8 
 python -m fr.compressible --dim 3 --equation ns --model rans --rans-model k-epsilon -- --no-plot
 ```
 
+### CPU 单步基准
+
+```bash
+python -m fr.bench_fluid --threads 8 --output results/fluid-bench.json
+python -m fr.bench_fluid --quick --threads 2 --warmup 1 --steps 2 --repeats 2
+python -m fr.bench_fluid --case channel-dns --case round-jet-sgs --threads 8
+```
+
+默认测全部 13 个时间推进配置，包括翼型、圆柱、Ringleb 流、膨胀扇、等熵涡、TGV、槽道和圆射流。全部采用 `p=3`、CPU FP64。TGV 各模式使用同一 `32³` 网格，槽道采用各自默认网格，圆射流采用默认圆柱网格。翼型和圆柱由 Gmsh 生成曲边网格，网格生成和初始化在计时前完成。RANS 和声学算例在本基准范围外。
+
+每轮对完整 SSPRK(4,3) 步取平均，报告各轮的中位数以及每解点耗时。计时包含 CFL 和有效性检查，使用各后端的阶段融合与残差复用。计时排除编译、时均统计、诊断、绘图和磁盘输出。JSON 记录每轮耗时、工作负载参数和 CPU 亲和力。使用 `taskset` 可固定 CPU 亲和力。
+
 ## 云图与动画
 
 直接运行算例就会在 `--output` 目录中生成图片，原有 CSV/PT/VTK 等输出继续保留。
