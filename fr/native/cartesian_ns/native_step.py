@@ -136,8 +136,13 @@ class NativeLocalRKStepper:
         valid = bool(result[2])
         if not valid:
             return False, float('nan')
-        dt = min(cfl/((2*self.model.s.p+1)*result[1]), cfl*result[0]/(self.diffusion_factor*self._diffusion_ratio(state, t)))
-        return True, dt
+        return True, self._next_dt(state, cfl, t, result)
+
+    def _next_dt(self, state, cfl, t, scan):
+        advective = cfl/((2*self.model.s.p+1)*scan[1])
+        if self.diffusion_factor == 0:
+            return advective
+        return min(advective, cfl*scan[0]/(self.diffusion_factor*self._diffusion_ratio(state, t)))
 
     def _diffusion_ratio(self, state, t=0.):
         if getattr(self.model, 'sgs', None) is None:
@@ -219,6 +224,4 @@ class NativeLocalRKStepper:
         output, result = self._advance_fused(state, t, dt, out, cfl=cfl, integral=integral)
         if not result[2]:
             return output, False, float('nan')
-        next_dt = min(cfl/((2*self.model.s.p+1)*result[1]),
-                      cfl*result[0]/(self.diffusion_factor*self._diffusion_ratio(output, t+dt)))
-        return output, True, next_dt
+        return output, True, self._next_dt(output, cfl, t+dt, result)

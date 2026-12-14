@@ -13,9 +13,12 @@ from .native_build import header_bytes, compiler_flags, locality_options
 _LIBRARIES = {}
 
 
-def load_library(boundary_mode='separate', viscous_config=None, sgs=None, interface_flux='rusanov', anti_alias=(), quadrature_order=None):
+def load_library(boundary_mode='separate', viscous_config=None, sgs=None, interface_flux='rusanov',
+                 anti_alias=(), quadrature_order=None, *, inviscid=False):
     source = Path(__file__).with_name('kernels')/'grouped_fused.cpp'
     flags = compiler_flags(boundary_mode, viscous_config, sgs, interface_flux, anti_alias, quadrature_order)
+    if inviscid:
+        flags.append('-DFR_NS_INVISCID=1')
     key = hashlib.sha256(source.read_bytes()+header_bytes()+torch.__version__.encode()+' '.join(flags).encode()).hexdigest()[:16]
     if key in _LIBRARIES:
         return _LIBRARIES[key]
@@ -46,32 +49,43 @@ class GroupedFused:
         self.group_packet = group_packet
         self.model = model
         self.convection = GroupedConvection(model, block, boundary_mode=boundary_mode)
-        self.viscous = GroupedViscous(model, block, boundary_mode=boundary_mode)
+        self.viscous = GroupedViscous(model, block, boundary_mode=boundary_mode) if model.mu > 0 else None
         self.ldg = self.viscous  # compatibility with existing profiling callers
         conv, ldg = self.convection, self.ldg
-        if conv.groups != ldg.groups:
-            raise ValueError('mismatched group partitions')
-        offsets = ldg.buffers[0].tolist()
-        for g in range(conv.groups):
-            start, end = conv.group_offsets[g:g+2]
-            bs = offsets[g][2]
-            if not torch.equal(conv.buffers[1][start:end], ldg.buffers[1][bs:bs+end-start]):
-                raise ValueError('mismatched owned-cell order')
-        self.library = load_library(boundary_mode, model.viscous_config, getattr(model, 'sgs', None), getattr(model, 'interface_flux', 'rusanov'), model.s.anti_alias, model.s.quadrature_order)
+        viscous_metadata = {}
+        self.ldg_pointers = None
+        self.viscous_sizes = (0, 0, 0)
+        self.constants = (ctypes.c_double*8)(model.eq.gamma)
+        if ldg is not None:
+            if conv.groups != ldg.groups:
+                raise ValueError('mismatched group partitions')
+            offsets = ldg.buffers[0].tolist()
+            for g in range(conv.groups):
+                start, end = conv.group_offsets[g:g+2]
+                bs = offsets[g][2]
+                if not torch.equal(conv.buffers[1][start:end], ldg.buffers[1][bs:bs+end-start]):
+                    raise ValueError('mismatched owned-cell order')
+            self.ldg_pointers = (ctypes.c_void_p*len(ldg.buffers))(*(v.data_ptr() for v in ldg.buffers))
+            self.constants = (ctypes.c_double*8)(*ldg.constants)
+            self.viscous_sizes = (ldg.max_owned, ldg.max_active, ldg.max_primitive)
+            viscous_metadata = ldg.metadata
+        interface_flux = getattr(model, 'interface_flux', 'rusanov')
+        self.library = load_library(boundary_mode, model.viscous_config if ldg is not None else None,
+                                    getattr(model, 'sgs', None), interface_flux, model.s.anti_alias,
+                                    model.s.quadrature_order, inviscid=ldg is None)
         self.shape = tuple(model.s.shape)+(5,)
-        self.count = ldg.count
+        self.count = conv.count
         self.conv_pointers = (ctypes.c_void_p*len(conv.buffers))(*(v.data_ptr() for v in conv.buffers))
-        self.ldg_pointers = (ctypes.c_void_p*len(ldg.buffers))(*(v.data_ptr() for v in ldg.buffers))
-        self.constants = (ctypes.c_double*8)(*ldg.constants)
         self.metadata = dict(block=list(block), groups=conv.groups, group_packet=group_packet,
-                             dependency_pruned_halo=ldg.metadata['dependency_pruned_halo'],
-                             viscous_scheme=model.viscous_scheme, boundary_mode=boundary_mode,
+                             dependency_pruned_halo=viscous_metadata.get('dependency_pruned_halo', False),
+                             viscous_scheme=model.viscous_scheme if ldg is not None else 'none',
+                             boundary_mode=boundary_mode,
                              anti_alias=sorted(model.s.anti_alias), quadrature_order=model.s.quadrature_order,
-                             sgs_filter_width=ldg.metadata['sgs_filter_width'],
-                             sgs_filter_scale=ldg.metadata['sgs_filter_scale'],
-                             sgs_model=ldg.metadata['sgs_model'], interface_flux=getattr(model, 'interface_flux', 'rusanov'),
+                             sgs_filter_width=viscous_metadata.get('sgs_filter_width'),
+                             sgs_filter_scale=viscous_metadata.get('sgs_filter_scale'),
+                             sgs_model=viscous_metadata.get('sgs_model', 'none'), interface_flux=interface_flux,
                              scratch_bytes_per_worker=conv.scratch_bytes_per_worker+
-                             ldg.metadata['scratch_bytes_per_worker'],
+                             viscous_metadata.get('scratch_bytes_per_worker', 0),
                              global_convection_buffer_bytes_avoided=self.count*64*5*8,
                              primitive_reuse=False,
                              **locality_options(),
@@ -86,10 +100,10 @@ class GroupedFused:
             raise ValueError('expected matching CPU float64 SoA state')
         output = torch.empty_strided(state.shape, state.stride(), dtype=state.dtype)
         timing = (ctypes.c_double*8)() if profile else None
-        conv, ldg = self.convection, self.ldg
+        conv = self.convection
         self.library.grouped_fused(state.data_ptr(), output.data_ptr(), self.count,
             self.conv_pointers, self.ldg_pointers, self.constants, conv.groups, conv.max_cells,
-            conv.max_faces, ldg.max_owned, ldg.max_active, ldg.max_primitive,
+            conv.max_faces, *self.viscous_sizes,
             timing, conv.jet_pointer, t, self.group_packet)
         return (output, list(timing)) if profile else output
 
@@ -104,9 +118,9 @@ class GroupedFused:
                 raise ValueError('expected matching SoA RK fields')
         if self.metadata['local_streaming_stores'] and output.data_ptr() % 32:
             raise ValueError('streaming RK output must be 32-byte aligned')
-        conv, ldg = self.convection, self.ldg
+        conv = self.convection
         self.library.grouped_fused_rk(stage.data_ptr(), output.data_ptr(), self.count,
             self.conv_pointers, self.ldg_pointers, self.constants, conv.groups, conv.max_cells,
-            conv.max_faces, ldg.max_owned, ldg.max_active, ldg.max_primitive,
+            conv.max_faces, *self.viscous_sizes,
             original.data_ptr(), pending.data_ptr(), coefficient, int(combined), conv.jet_pointer, t,
             self.group_packet)

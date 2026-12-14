@@ -11,8 +11,8 @@ from .euler import Euler
 class NavierStokes(Euler):
     def __init__(self, dim=3, gamma=1.4, mu=1/1600, prandtl=.71):
         super().__init__(dim, gamma)
-        if not all(math.isfinite(v) for v in (gamma, mu, prandtl)) or mu <= 0 or prandtl <= 0:
-            raise ValueError('finite gamma>1, mu>0 and prandtl>0 required')
+        if not all(math.isfinite(v) for v in (gamma, mu, prandtl)) or mu < 0 or prandtl <= 0:
+            raise ValueError('finite gamma>1, mu>=0 and prandtl>0 required')
         self.mu, self.prandtl = mu, prandtl
         self.kappa = mu*gamma/(gamma-1)/prandtl
 
@@ -61,10 +61,12 @@ class NavierStokes(Euler):
         if not math.isfinite(cfl) or cfl <= 0 or not math.isfinite(viscous_factor) or viscous_factor <= 0:
             raise ValueError('positive finite CFL and viscous factor required')
         density, velocity, pressure = self.primitive(U)
-        rho = float(density.min())
-        diffusivity = max(4/3*self.mu, self.kappa*(self.gamma-1))/rho
-        viscous = cfl/((grid.p+1)**4*sum(float(h.min())**-2 for h in grid.widths)*diffusivity*viscous_factor)
         sound = (self.gamma*pressure/density).sqrt()
         rate = sum((velocity[..., a].abs()+sound)/grid.cell_width(a, variables=False)
                    for a in range(self.dim)).max()
-        return min(cfl/((2*grid.p+1)*float(rate)), viscous)
+        advective = cfl/((2*grid.p+1)*float(rate))
+        if self.mu == 0:
+            return advective
+        diffusivity = max(4/3*self.mu, self.kappa*(self.gamma-1))/float(density.min())
+        viscous = cfl/((grid.p+1)**4*sum(float(h.min())**-2 for h in grid.widths)*diffusivity*viscous_factor)
+        return min(advective, viscous)

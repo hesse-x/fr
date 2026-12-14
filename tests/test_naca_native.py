@@ -191,8 +191,10 @@ class NativeNacaTests(unittest.TestCase):
                 args += ['--sample-every', '1', '--window', '2']
             else:
                 args += ['--viscous-scheme', 'ldg']
+            unified = [sys.executable, '-m', 'fr.compressible', '--dim', '2', '--equation', name,
+                       '--case', 'naca0012', '--', *args[2:]]
             for restart in (False, True):
-                command = args if not restart else [*args, '--restart', str(out/'solution.pt'), '--max-steps', '4']
+                command = unified if not restart else [*args, '--restart', str(out/'solution.pt'), '--max-steps', '4']
                 result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
             data = torch.load(out/'solution.pt', weights_only=False)

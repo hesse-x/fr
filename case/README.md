@@ -16,6 +16,28 @@ case/<name>/
 
 辅助模块按职责放在相应算例目录内，例如 `mie_cylinder/exact.py` 存放圆柱级数参考解，`mesh_generation/mesh/` 存放 Gmsh 模板。复杂算例可在目录内进一步拆分模块；入口及运行参数见各自 README。
 
+## 可压缩流动入口
+
+从仓库根目录运行 `python -m fr.compressible`，用 `--dim` 和 `--equation` 选择维数与方程，用 `--model` 选择 NS 的 DNS、SGS 或 RANS。二维和三维分别使用各自的空间离散、分组和 native 内核。把算例原有参数放在 `--` 之后，可用 `-- --help` 查看。
+
+| 维数与方程 | 模型 | `--case` |
+|---|---|---|
+| 2D Euler | 无黏 | `naca0012`（默认）、`ringleb`、`prandtl-meyer`、`isentropic-vortex` |
+| 2D NS | `dns` | `naca0012`（默认）、`cylinder` |
+| 3D Euler | 无黏 | `tgv`（默认），支持 `native-p3` 和 Torch |
+| 3D NS | `dns` 或 `sgs` | `tgv`（默认）、`channel`、`round-jet` |
+| 3D 流动配置 | `rans` | `channel` 的半槽一维 Wilcox k–ω，或 `round-jet` 的轴对称薄剪切层 k–ε |
+
+NS 默认选择 `dns`，即关闭显式湍流闭合。DNS 所需的网格和时间步仍由算例设置。`--model sgs` 可搭配 `--sgs wale`、`--sgs vreman` 或 `--sgs smagorinsky`，省略时沿用算例默认闭合。RANS 行的维数表示原始流动的配置，入口调用的是现有降维方程。可用 `--case` 或 `--rans-model wilcox2006-lrn|k-epsilon` 选择。
+
+```bash
+python -m fr.compressible --dim 2 --equation euler --case naca0012 -- --help
+python -m fr.compressible --dim 2 --equation euler --case isentropic-vortex -- --n 16 --p 3 --time 0.1
+python -m fr.compressible --dim 3 --equation euler -- --n 8 --p 3 --steps 2 --no-plot --no-fields
+python -m fr.compressible --dim 3 --equation ns --model sgs --sgs wale -- --n 8 --steps 2 --no-plot --no-fields
+python -m fr.compressible --dim 3 --equation ns --model rans --rans-model k-epsilon -- --no-plot
+```
+
 ## 云图与动画
 
 直接运行算例就会在 `--output` 目录中生成图片，原有 CSV/PT/VTK 等输出继续保留。

@@ -140,6 +140,8 @@ class CartesianLESMixin:
         if kwargs.get('viscous_scheme', 'ldg') != 'ldg':
             raise ValueError('LES currently requires ldg')
         super().__init__(*args, **kwargs)
+        if self.sgs is not None and self.mu == 0:
+            raise ValueError('SGS requires positive molecular viscosity')
         self.filter_width = filter_width
         self.sgs_filter_scale = filter_ratio*filter_width_scale(self.s, filter_width)
         self.delta = filter_ratio*_cartesian_filter_width(self.s, filter_width)

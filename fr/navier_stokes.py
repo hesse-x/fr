@@ -10,6 +10,7 @@ from .equations.navier_stokes import NavierStokes
 class CartesianNavierStokes:
     """3-D constant-property NS with periodic, channel, or callback boundaries.
 
+    Zero viscosity selects inviscid transport.
     ``rhs`` is the independent Torch reference. ``make_stepper`` selects
     ``torch`` or the CPU FP64 SoA p=3 ``native-p3`` execution preset.
     ``interface_flux='rusanov'`` and ``anti_alias='none'`` preserve the baseline.
@@ -110,10 +111,13 @@ class CartesianNavierStokes:
         return (2/s.cell_width(1))*correction.permute([perm.index(i) for i in range(U.ndim)])
 
     def rhs(self, U, t=0.):
-        flux = self.viscous_flux(U, t)
-        result = self.convection(U, t)+self.viscous_operator.divergence(U, flux, t)
-        if self.boundary_preset == 'isothermal-channel':
-            result[..., -1:] += self._wall_energy_correction(U, flux)
+        if self.mu > 0:
+            flux = self.viscous_flux(U, t)
+            result = self.convection(U, t)+self.viscous_operator.divergence(U, flux, t)
+            if self.boundary_preset == 'isothermal-channel':
+                result[..., -1:] += self._wall_energy_correction(U, flux)
+        else:
+            result = self.convection(U, t)
         result[..., 1] += self.forcing
         result[..., -1] += self.forcing*U[..., 1]/U[..., 0]
         return result
