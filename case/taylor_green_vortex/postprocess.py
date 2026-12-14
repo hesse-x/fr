@@ -304,6 +304,8 @@ def compare_runs(directories, output, *, reference=REFERENCE, plot=True):
                     model_name = options.get('sgs_model', 'none')
                     if model_name == 'smagorinsky':
                         model_name += f', Cs={options.get("cs", .1):g}'
+                    if model_name == 'wale':
+                        model_name = f'WALE, Cw={options.get("cw", .5):g}'
                     if model_name == 'vreman':
                         model_name += f', Cv={options["cv"]:g}'
                         if options.get('filter_width', 'dof') != 'dof':

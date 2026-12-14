@@ -31,24 +31,6 @@ extern "C" double flux_force(const double* rhs,const double* weights,
         }, [](double a,double b) { return a+b; });
 }
 
-extern "C" void flux_rk_update(const double* original,const double* stage,
-                                const double* rhs,double* output,int64_t count,
-                                double force,double coefficient,int combined) {
-    at::parallel_for(0, count/4, 1024, [&](int64_t begin, int64_t finish) {
-        for(int64_t at=begin * 4;at<finish * 4;at+=4) {
-            Vec u=simd::load(stage+count+at)/simd::load(stage+at);
-            for(int c=0;c<5;++c) {
-                Vec derivative=simd::load(rhs+c*count+at);
-                if(c==1) derivative=derivative+force;
-                if(c==4) derivative=derivative+force*u;
-                Vec value=simd::load(stage+c*count+at);
-                if(combined) value=simd::load(original+c*count+at)*(2./3.)+value*(1./3.);
-                simd::store(output+c*count+at,value+coefficient*derivative);
-            }
-        }
-    });
-}
-
 extern "C" void flux_rk_finalize(const double* original,const double* stage,
     const double* pending,double* output,int64_t count,double force,double coefficient,
     int combined) {

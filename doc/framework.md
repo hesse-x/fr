@@ -70,6 +70,8 @@ fr/output.py + plotting.py    数据导出、云图和动画
 
 `fr/operators.py` 提供 Gauss 点、插值/微分矩阵和 Radau 修正；`fr/reference.py` 提供二维参考单元基与积分规则；`fr/mesh.py` 管理几何和邻接；`fr/gmsh.py` 提供网格生成工具。算例模块可以安全导入，导入时不会启动计算。
 
+非周期 `CartesianFR` 可通过 `active_cells` 指定与单元网格形状相同的流体掩码。`solid_boundary(coords, inside, axis, side, t)` 返回流固界面的外侧状态，`side` 从流体单元指向固体。固体单元不参与残差更新、积分及 CFL 扫描。外域仍由 `boundary` 处理。
+
 ### 公共 Navier–Stokes 与执行预配置
 
 `fr/equations/navier_stokes.py` 的 `NavierStokes` 提供理想气体（R=1）、常黏度、
@@ -136,6 +138,8 @@ Rusanov/Roe 界面和体/面通量去混叠在这两条执行路径中均为公�
 与逐项除法相比，乘法形式会产生末位舍入差异。
 在解点直接计算体通量时，原生对流按单元、分量计算通量并立即做导数和面提升，
 中间体通量只占一块 64 点临时区。启用体通量过积分时，体通量先经过求积和投影。
+Cartesian 和曲六面体原生后端通过 `fr/native/rk.py` 共用 SSPRK(4,3) 阶段调度。后端管理缓冲区，在阶段回调中融合空间残差和状态更新，并处理恒流量归约、滤波或 CFL 检查。网格初始化生成几何类型和度量，构造推进器时选择对应的 SGS 模板实例。需输运湍流变量的 RANS 方程可为时间推进提供自己的状态和残差。槽道一维定常 RANS 与轴对称薄剪切层射流 RANS 分别采用非线性求根和空间推进。
+
 几何可包含非均匀单元宽度。原生实现位于 `fr/native/cartesian_ns/`，导入不编译，
 首次构造时按源码、头文件、编译参数和 Torch 版本缓存到 `/tmp/fr-cartesian-ns-native/`。
 线程数由 `torch.set_num_threads` 控制；分组计划/步进器的调用需串行，不共享给并发任务。

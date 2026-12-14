@@ -37,6 +37,8 @@ class CartesianFR:
     Optional edges supplies one increasing cell-edge array per axis (None
     selects uniform edges). Local derivatives, quadrature and CFL use widths;
     h retains mean widths for compatibility with existing uniform-grid cases.
+    Optional active_cells marks fluid elements on nonperiodic grids.
+    solid_boundary supplies the exterior trace at a fluid–solid face.
     anti_alias selects 'none' (default), 'flux', 'surf-flux', or their
     comma-separated combination. Gauss overintegration and L2 projection
     leave solution DOFs unchanged. quadrature_order is the Gauss point count
@@ -45,7 +47,8 @@ class CartesianFR:
     def __init__(self, cells, bounds, p=3, *, flux, numerical_flux=None,
                  flux_pair=None, face_flux=None, boundary=None, periodic=False,
                  speed=None, source=None, device='cpu', edges=None,
-                 anti_alias='none', quadrature_order=None):
+                 anti_alias='none', quadrature_order=None,
+                 active_cells=None, solid_boundary=None):
         self.cells = tuple(cells)
         self.bounds = tuple(tuple(b) for b in bounds)
         self.dim, self.p, self.device = len(self.cells), p, device
@@ -114,6 +117,22 @@ class CartesianFR:
             shape[axis]=p+1
             weights=weights*self.w.reshape(shape)
         self.weights=weights
+        self.active_cells = None
+        if active_cells is not None:
+            if any(self.periodic) or not callable(solid_boundary):
+                raise ValueError('active cells require a nonperiodic grid and a solid boundary callback')
+            self.active_cells = torch.as_tensor(active_cells, dtype=torch.bool, device=device).clone()
+            if self.active_cells.shape != self.cells or not bool(self.active_cells.any()):
+                raise ValueError('active cells must match the cell grid and include fluid')
+            self.active_dofs = self.active_cells.reshape(self.cells+(1,)*(self.dim+1))
+            self.solid_faces = []
+            self.solid_boundary = solid_boundary
+            for axis in range(self.dim):
+                active = self.active_cells.movedim(axis, 0)
+                self.solid_faces.append((
+                    torch.where(active[:-1] & ~active[1:]),
+                    torch.where(active[1:] & ~active[:-1]),
+                ))
         # Cache physical face coordinates in each axis's oriented layout.
         self.face_coords=[]
         self.trace_coords=[]
@@ -167,17 +186,21 @@ class CartesianFR:
         out=torch.zeros_like(U)
         volume_aa = 'flux' in self.anti_alias
         surface_aa = 'surf-flux' in self.anti_alias and self.dim > 1
+        constant_cells = self.p == 0 and not (volume_aa or surface_aa)
         Q = self._tensor_map(U,self.interpolation,range(self.dim,2*self.dim)) if volume_aa else None
         for axis,h in enumerate(self.h):
             perm=self._permutation(axis)
             A=U.permute(perm)
-            if volume_aa:
-                Fq=self.flux(Q.permute(perm),axis)
-                F=self._tensor_map(Fq,self.projection,range(self.dim,2*self.dim))
+            if constant_cells:
+                ul = ur = A.squeeze(self.dim)
             else:
-                F=self.flux(A,axis)
-            ul,ur=self._trace(A,self.L),self._trace(A,self.R)
-            fl,fr=self._trace(F,self.L),self._trace(F,self.R)
+                if volume_aa:
+                    Fq=self.flux(Q.permute(perm),axis)
+                    F=self._tensor_map(Fq,self.projection,range(self.dim,2*self.dim))
+                else:
+                    F=self.flux(A,axis)
+                ul,ur=self._trace(A,self.L),self._trace(A,self.R)
+                fl,fr=self._trace(F,self.L),self._trace(F,self.R)
             cl,cr=self.trace_coords[axis]
             if surface_aa:
                 face_axes=range(self.dim,2*self.dim-1)
@@ -185,7 +208,17 @@ class CartesianFR:
                 ur=self._tensor_map(ur,self.interpolation,face_axes)
                 cl=tuple(self._tensor_map(x,self.interpolation,face_axes) for x in cl)
                 cr=tuple(self._tensor_map(x,self.interpolation,face_axes) for x in cr)
-            interior=self.numerical_flux(self._face(ur[:-1],axis,tuple(x[:-1] for x in cr)),self._face(ul[1:],axis,tuple(x[1:] for x in cl)),axis)
+            minus, plus = ur[:-1], ul[1:]
+            cm, cp = tuple(x[:-1] for x in cr), tuple(x[1:] for x in cl)
+            if self.active_cells is not None:
+                lower, upper = self.solid_faces[axis]
+                if lower[0].numel():
+                    plus = plus.clone()
+                    plus[lower] = self.solid_boundary(tuple(x[lower] for x in cm), minus[lower], axis, 1, t)
+                if upper[0].numel():
+                    minus = minus.clone()
+                    minus[upper] = self.solid_boundary(tuple(x[upper] for x in cp), plus[upper], axis, -1, t)
+            interior=self.numerical_flux(self._face(minus,axis,cm),self._face(plus,axis,cp),axis)
             if self.periodic[axis]:
                 seam=self.numerical_flux(self._face(ur[-1],axis,tuple(x[-1] for x in cr)),self._face(ul[0],axis,tuple(x[0] for x in cl)),axis)
                 left,right=seam,seam
@@ -196,6 +229,12 @@ class CartesianFR:
                 left=self.numerical_flux(self._face(exterior_l,axis,coords_l),self._face(ul[0],axis,coords_l),axis)
                 right=self.numerical_flux(self._face(ur[-1],axis,coords_r),self._face(exterior_r,axis,coords_r),axis)
             common=torch.cat((left[None],interior,right[None]),0)
+            inverse=[perm.index(i) for i in range(U.ndim)]
+            if constant_cells:
+                # With one point the volume flux cancels between the two corrections.
+                difference = (common[1:] - common[:-1]).unsqueeze(self.dim).permute(inverse)
+                out = out - difference / self.cell_width(axis)
+                continue
             if surface_aa:
                 common=self._tensor_map(common,self.projection,face_axes)
             deriv=(F.movedim(self.dim,-1)@self.D.T).movedim(-1,self.dim)
@@ -203,13 +242,18 @@ class CartesianFR:
             shape[self.dim]=self.p+1
             deriv=deriv+self.gl.reshape(shape)*(common[:-1]-fl).unsqueeze(self.dim)
             deriv=deriv+self.gr.reshape(shape)*(common[1:]-fr).unsqueeze(self.dim)
-            inverse=[perm.index(i) for i in range(U.ndim)]
             out=out-2/self.cell_width(axis)*deriv.permute(inverse)
-        return out if self.source is None else out+self.source(self.coords,U,t)
+        if self.source is not None:
+            out = out+self.source(self.coords,U,t)
+        if self.active_cells is not None:
+            out = out.masked_fill(~self.active_dofs, 0)
+        return out
 
     def integral(self,U):
         dims=tuple(range(2*self.dim))
         weighted = U*self.weights[...,None]
+        if self.active_cells is not None:
+            weighted = weighted.masked_fill(~self.active_dofs, 0)
         if self.nonuniform:
             for axis in range(self.dim):
                 weighted = weighted*self.cell_width(axis)/2
@@ -217,14 +261,19 @@ class CartesianFR:
         return weighted.sum(dims)*math.prod(self.h)/2**self.dim
 
     def norm(self,U):
-        return (self.integral(U*U)/math.prod(b-a for a,b in self.bounds)).sqrt()
+        volume = (math.prod(b-a for a,b in self.bounds) if self.active_cells is None
+                  else self.integral(torch.ones_like(U[..., :1])))
+        return (self.integral(U*U)/volume).sqrt()
 
     def timestep(self,U,cfl=.15):
         if self.speed is None:
             raise ValueError('CFL time step requires speed(U,axis) callback; otherwise use fixed dt')
         if not math.isfinite(cfl) or cfl<=0:
             raise ValueError('CFL must be finite and positive')
-        rate=sum(self.speed(U,a)/self.cell_width(a, variables=False) for a in range(self.dim)).max().item()
+        rate=sum(self.speed(U,a)/self.cell_width(a, variables=False) for a in range(self.dim))
+        if self.active_cells is not None:
+            rate = rate[self.active_cells]
+        rate=rate.max().item()
         if not math.isfinite(rate) or rate<0:
             raise ValueError('wave speed must be finite and nonnegative')
         return cfl/((2*self.p+1)*rate) if rate else 1e30

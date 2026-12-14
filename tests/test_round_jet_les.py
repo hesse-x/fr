@@ -139,6 +139,13 @@ class RoundJetLESTests(unittest.TestCase):
             partial = json.loads((restarted/'summary.json').read_text())
             self.assertGreater(partial['samples'], 0)
             self.assertLess(partial['time_Uj_D'], options['final_time'])
+            checkpoint = restarted/'checkpoint.pt'
+            saved = torch.load(checkpoint, weights_only=True)
+            self.assertEqual(saved['config'].pop('sgs_model'), 'wale')
+            torch.save(saved, checkpoint)
+            laminar = RoundJetLES(build_mesh((4, 4, 4), length=4., half_width=1.5), sgs_model='none')
+            with self.assertRaisesRegex(ValueError, 'numerical or sampling configuration'):
+                run(laminar, restarted, resume=True, **options)
             resumed = run(self.model, restarted, resume=True, **options)
             torch.testing.assert_close(resumed, state, atol=0., rtol=0.)
             for file in ('centerline.csv', 'radial_profiles.csv'):

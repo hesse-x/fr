@@ -21,15 +21,15 @@ inline void transport(void** data,int64_t e,int n,const double* gradient,Vec rho
         Vec turbulent=fr_sgs::tensor_viscosity<fr_sgs::compiled_model>(a,delta[e],rho,config);
         effective_mu=mu+turbulent;
         effective_kappa=kappa+turbulent*(gamma/((gamma-1)*config.turbulent_prandtl));
-        if constexpr(Scan){if(owned){
-            Vec norm2=0.;
-            if constexpr(GivenNorm)norm2=supplied_norm2;
-            else {const auto C=(const double*)data[1];
-                for(int axis=0;axis<3;++axis)for(int x=0;x<3;++x){Vec h=simd::load(C+(e*9+axis*3+x)*64+n)*invJ;norm2=norm2+h*h;}}
-            Vec rate=.25*norm2*simd::maximum(4./3.*effective_mu,(gamma-1)*effective_kappa)/rho;
-            max_vis=std::max(max_vis,maximum(rate));
-        }}
     }
+    if constexpr(Scan){if(owned){
+        Vec norm2=0.;
+        if constexpr(GivenNorm)norm2=supplied_norm2;
+        else {const auto C=(const double*)data[1];
+            for(int axis=0;axis<3;++axis)for(int x=0;x<3;++x){Vec h=simd::load(C+(e*9+axis*3+x)*64+n)*invJ;norm2=norm2+h*h;}}
+        Vec rate=.25*norm2*simd::maximum(4./3.*effective_mu,(gamma-1)*effective_kappa)/rho;
+        max_vis=std::max(max_vis,maximum(rate));
+    }}
 }
 inline bool finite(Vec v){return _mm256_movemask_pd(_mm256_cmp_pd(simd::abs(v).value,_mm256_set1_pd(std::numeric_limits<double>::max()),_CMP_LE_OQ))==15;}
 inline bool positive(Vec v){return _mm256_movemask_pd(_mm256_cmp_pd(v.value,_mm256_setzero_pd(),_CMP_GT_OQ))==15;}

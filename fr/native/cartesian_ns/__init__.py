@@ -6,7 +6,7 @@ AVX2/FMA, Torch's CPU thread pool, private 4x4x4 group scratch and SoA fields.
 from .grouped_convection import GroupedConvection
 from .grouped_ldg import GroupedLDG, GroupedViscous
 from .grouped_fused import GroupedFused
-from .native_step import NativeFluxStepper, NativeLocalRKStepper, NativeMeanAccumulator
+from .native_step import NativeLocalRKStepper, NativeMeanAccumulator
 
-__all__ = ['GroupedConvection', 'GroupedLDG', 'GroupedViscous', 'GroupedFused', 'NativeFluxStepper',
+__all__ = ['GroupedConvection', 'GroupedLDG', 'GroupedViscous', 'GroupedFused',
            'NativeLocalRKStepper', 'NativeMeanAccumulator']

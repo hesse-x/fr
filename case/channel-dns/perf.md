@@ -437,7 +437,7 @@ NS本构位于`fr/equations/navier_stokes.py`，空间组装位于`fr/navier_sto
 配置使用`boundary_mode='separate'`或`'fused'`，不依赖进程环境变量；
 `benchmark.py --boundary-mode ...`提供明确的对照入口（旧环境变量仅兼容基准命令）。
 恒流量约束显式启用，公共默认无约束；三向周期不生成虚假的y壁面元数据。
-槽道生产入口使用公共预配置，旧Python模块仅兼容导入。
+槽道生产入口与回归测试直接使用公共预配置。独立 Torch 方程和时间推进用于正确性对照。
 
 迁移前保存的小网格数值参考与迁移后初场、Torch/native RHS、8步终态、统计积分、
 时间步逐位一致。两种边界模式可在同一进程构造，各自使用独立编译缓存。

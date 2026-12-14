@@ -24,7 +24,8 @@ def main():
                              shear_width=config['shear_width'], disturbance=config['disturbance'],
                              modal_filter=config['modal_filter'],
                              outlet=config.get('outlet', 'characteristic'),
-                             initial_flow=config.get('initial_flow', 'rest'))
+                             initial_flow=config.get('initial_flow', 'rest'),
+                             sgs_model=config.get('sgs_model', 'wale'))
     if model.mesh_digest != config['hex_mesh_sha256']:
         raise ValueError('mesh does not match checkpoint')
     options = {} if args.group_packet is None else {'group_packet': args.group_packet}

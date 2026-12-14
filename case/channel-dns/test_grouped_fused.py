@@ -3,10 +3,9 @@ import unittest
 import torch
 
 from channel import Channel
-from grouped_fused import GroupedFused
-from native_step import NativeFluxStepper
-from mass_flux import ConstantMassFlux
-from tensor_ops import ssprk43_add
+from fr.native.cartesian_ns import GroupedFused, NativeLocalRKStepper
+from fr.sources import ConstantMassFlux
+from fr.time import ssprk43
 
 
 class GroupedFusedTests(unittest.TestCase):
@@ -30,12 +29,12 @@ class GroupedFusedTests(unittest.TestCase):
                         lengths=(4*torch.pi, 4*torch.pi/3), bulk_velocity=15.67873098359455,)
         state = model.initial(.5).movedim(-1, 0).contiguous().movedim(0, -1)
         plan = GroupedFused(model, (3, 4, 2))
-        native = NativeFluxStepper(model, plan.make_rhs())
+        native = NativeLocalRKStepper(model, plan)
         reference_rhs = ConstantMassFlux(model, model.rhs)
         reference, actual = state, state
         for step in range(12):
             dt = model.timestep(reference, .1)
-            reference = ssprk43_add(reference_rhs, reference, 0., dt)
+            reference = ssprk43(reference_rhs, reference, 0., dt)
             actual = native.advance(actual, 0., dt)
             if step in (2, 5, 8):
                 reference = model.perturb(reference, .5, step)

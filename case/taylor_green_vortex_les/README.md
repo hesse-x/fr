@@ -124,7 +124,7 @@ Vreman 会在若干无 SGS 能量传递的梯度构型中给出零黏性，
 热导率为 `κ + μ_sgs cp/Pr_t`，默认 `Pr_t=0.9`、`cp=γ/(γ−1)`。
 SGS 黏性在每个 RK 阶段重算，时间步计入 SGS 黏性和热扩散。
 这是低马赫数起步实现：省略 SGS 应力各向同性部分，不求解 SGS 动能方程。
-当前算例支持静态 Smagorinsky（`--sgs smagorinsky --cs 0.1`）；动态模型及 WALE 尚未接入。
+当前算例支持静态 Smagorinsky（`--sgs smagorinsky --cs 0.1`），也可用 `--sgs wale --cw 0.5` 选择 WALE。
 
 ## 运行
 
@@ -139,7 +139,7 @@ python -m case.taylor_green_vortex_les --n 32 --p 3 --time 10 \
 ```
 
 默认 `32³` 单元、`p=3`，每方向 128 个解点，`Δ=2π/128≈0.04909`。
-`--sgs vreman`（默认）启用 Vreman，`--sgs smagorinsky` 启用静态 Smagorinsky，
+`--sgs vreman`（默认）启用 Vreman，`--sgs smagorinsky` 启用静态 Smagorinsky，`--sgs wale` 启用 WALE，
 `--sgs none` 关闭显式 SGS。
 `none` 网格充分分辨时对应 DNS；粗网格时应称无显式 SGS/隐式 LES，
 不会因选择 `none` 自动成为 DNS。

@@ -1,8 +1,8 @@
 import unittest
 import torch
 from channel import Channel
-from grouped_convection import GroupedConvection
-from tensor_ops import ssprk43_add
+from fr.native.cartesian_ns import GroupedConvection
+from fr.time import ssprk43
 
 
 class GroupedConvectionTests(unittest.TestCase):
@@ -32,7 +32,7 @@ class GroupedConvectionTests(unittest.TestCase):
         dt = model.timestep(state)
         expected = state
         for i in range(4):
-            expected = ssprk43_add(model.rhs, expected, i*dt, dt)
+            expected = ssprk43(model.rhs, expected, i*dt, dt)
         model.convection = GroupedConvection(model, (2, 3, 2))
         actual_rhs = model.rhs(state)
         torch.testing.assert_close(actual_rhs[..., :4], expected_rhs[..., :4], atol=1e-8, rtol=1e-10)
@@ -41,7 +41,7 @@ class GroupedConvectionTests(unittest.TestCase):
         torch.testing.assert_close(actual_rhs[..., 4], expected_rhs[..., 4], atol=1e-7, rtol=1e-10)
         actual = state
         for i in range(4):
-            actual = ssprk43_add(model.rhs, actual, i*dt, dt)
+            actual = ssprk43(model.rhs, actual, i*dt, dt)
         torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-12)
         self.assertTrue(model.eq.valid(actual))
 

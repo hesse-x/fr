@@ -113,18 +113,27 @@ class WALE(EddyViscosity):
 
 _cartesian_filter_width = filter_width
 
+SGS_MODELS = ('none', 'vreman', 'smagorinsky', 'wale')
+
+
+def make_sgs(model, *, cv=.07, cs=.1, cw=.5, turbulent_prandtl=.9):
+    if model == 'none':
+        return None
+    if model == 'vreman':
+        return Vreman(cv, turbulent_prandtl)
+    if model == 'smagorinsky':
+        return Smagorinsky(cs, turbulent_prandtl)
+    if model == 'wale':
+        return WALE(cw, turbulent_prandtl)
+    raise ValueError('SGS model must be none, vreman, smagorinsky or wale')
+
 
 class CartesianLESMixin:
     """SGS configuration, viscous flux and explicit stability bound for Cartesian NS."""
     def __init__(self, *args, sgs_model='vreman', cv=.07, cs=.1, cw=.5, filter_ratio=1.,
                  turbulent_prandtl=.9, filter_width='dof', **kwargs):
-        if sgs_model not in ('none', 'vreman', 'smagorinsky', 'wale'):
-            raise ValueError('SGS model must be none, vreman, smagorinsky or wale')
         self.sgs_model = sgs_model
-        self.sgs = {'wale': lambda: WALE(cw, turbulent_prandtl),
-                    'vreman': lambda: Vreman(cv, turbulent_prandtl),
-                    'smagorinsky': lambda: Smagorinsky(cs, turbulent_prandtl),
-                    'none': lambda: None}[sgs_model]()
+        self.sgs = make_sgs(sgs_model, cv=cv, cs=cs, cw=cw, turbulent_prandtl=turbulent_prandtl)
         if not math.isfinite(filter_ratio) or filter_ratio <= 0:
             raise ValueError('positive finite filter_ratio required')
         self.filter_ratio = filter_ratio

@@ -1,4 +1,4 @@
-"""Native p=3 FR/LDG, WALE and SSPRK43 for the mapped round jet."""
+"""Native p=3 FR/LDG with optional SGS for the mapped round jet."""
 import ctypes
 from functools import lru_cache
 import hashlib
@@ -11,17 +11,20 @@ import numpy as np
 import torch
 
 from ..hex_groups import HexGroups, pack_trace_permutations
+from ..les import make_sgs
 from ..modal_filter import ConcentrationModalFilter
 from ..operators import operators
+from .rk import advance_ssprk43
+from .sgs import coefficients, compiler_flags
 
 
-@lru_cache(maxsize=1)
-def _library():
+@lru_cache(maxsize=4)
+def _library(sgs_flags=()):
     source = Path(__file__).with_suffix('.cpp')
     files = [source, *sorted(source.parent.glob('*.hpp')),
              *sorted((source.parent/'cartesian_ns'/'kernels').glob('*.hpp'))]
     flags = ['-std=c++17', '-O3', '-march=native', '-fopenmp', '-ffp-contract=fast',
-             '-fno-math-errno', '-DFR_NS_WALE=1', '-shared', '-fPIC']
+             '-fno-math-errno', *sgs_flags, '-shared', '-fPIC']
     digest = hashlib.sha256(b''.join(p.read_bytes() for p in files)
                             + ' '.join(flags).encode()).hexdigest()[:16]
     directory = Path('/tmp/fr-mapped-jet-native')/digest
@@ -149,12 +152,13 @@ class MappedJetStepper:
 
     def __init__(self, mesh, block_shapes, *, eq, pressure, shear_width, disturbance,
                  nozzle_radius, outlet, threads, modal_filter,
-                 group_packet=MAPPED_GROUP_PACKET, split_geometry=False):
+                 group_packet=MAPPED_GROUP_PACKET, split_geometry=False, sgs_model='wale'):
         outlet_mode = {'characteristic': 0, 'nscbc': 1, 'nscbc-3d': 2,
                        'nscbc-3d-open': 3, 'nscbc-3d-unified': 4,
                        'nscbc-3d-ambient': 5}[outlet]
         self.eq, self.threads = eq, threads
-        self.lib = _library()
+        sgs = make_sgs(sgs_model)
+        self.lib = _library(tuple(compiler_flags(sgs)))
         ne = mesh.nelements
         self.shape = (ne, 4, 4, 4, 5)
         z, w, D, L, R, gl, gr = operators(3, 'cpu')
@@ -260,7 +264,7 @@ class MappedJetStepper:
         self.data = [np.reciprocal(geom.J), metric, surface, geom.neighbor_points, geom.tags, geom.primal_inside,
                      *operators_np, far, empty, empty, empty, empty, geom.boundary_index,
                      np.empty((nb,16,5)), self.timing, np.array([1], dtype=np.int64),
-                     np.array([.5,.9,1.]), np.cbrt(geom.volume)/4, np.zeros(3), empty, empty,
+                     np.array(coefficients(sgs)), np.cbrt(geom.volume)/4, np.zeros(3), empty, empty,
                      empty, empty, self.jet, self.time]
         if outlet_mode >= 2:
             length = float(mesh.points[:, 0].max()-mesh.points[:, 0].min())
@@ -372,29 +376,35 @@ class MappedJetStepper:
             return out, False, float('nan')
         self._scanned = None
         a, b = self._stage_a, self._stage_b
-        self.lib.mapped_hex_stage(state.numel(), state.data_ptr(), a.data_ptr(),
-                                   self._rhs_buffer.data_ptr(), dt, 0, self.threads)
-        valid, filtered = self._filter(a)
-        if not valid:
-            return out, False, .5*dt if filtered else float('nan')
-        for stage, (source, target, fraction) in enumerate(
-                ((a,b,.5), (b,a,1.), (a,out,.5)), 1):
-            valid = self._evaluate(source, t+fraction*dt, original=state, target=target,
-                                   dt=dt, stage=stage, scan_stage=filtered)
-            if not valid:
-                return out, False, .5*dt if filtered else float('nan')
-            # The filter can increase the WALE viscous rate in this state and
-            # in its neighbors. Scan the remaining stages of this trial step.
-            if filtered:
-                valid, limit = self._limit(cfl)
+        filtered = False
+        retry_dt = float('nan')
+
+        def advance_stage(original, source, target, stage, stage_time, _coefficient, _blend):
+            nonlocal filtered, retry_dt
+            if stage == 0:
+                self.lib.mapped_hex_stage(original.numel(), original.data_ptr(), target.data_ptr(),
+                                           self._rhs_buffer.data_ptr(), dt, stage, self.threads)
+            else:
+                valid = self._evaluate(source, stage_time, original=original, target=target,
+                                       dt=dt, stage=stage, scan_stage=filtered)
                 if not valid:
-                    return out, False, .5*dt
-                if dt > limit*(1.+1e-12):
-                    return out, False, min(.5*dt, .9*limit)
+                    return False
+                # Filtering can increase the advective and SGS viscous rates.
+                if filtered:
+                    valid, limit = self._limit(cfl)
+                    if not valid:
+                        return False
+                    if dt > limit*(1.+1e-12):
+                        retry_dt = min(.5*dt, .9*limit)
+                        return False
             valid, changed = self._filter(target)
             filtered |= changed
-            if not valid:
-                return out, False, .5*dt if filtered else float('nan')
+            return valid
+
+        if not advance_ssprk43(state, t, dt, (a, b, a, out), advance_stage):
+            if filtered and not np.isfinite(retry_dt):
+                retry_dt = .5*dt
+            return out, False, retry_dt
         valid, next_dt = self.scan(out, cfl, t=t+dt)
         if not valid and filtered:
             next_dt = .5*dt

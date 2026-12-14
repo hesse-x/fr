@@ -3,8 +3,9 @@ import unittest
 import torch
 
 from channel import Channel
-from grouped_fused import GroupedFused
-from native_step import NativeFluxStepper, NativeLocalRKStepper, NativeMeanAccumulator
+from fr.native.cartesian_ns import GroupedFused, NativeLocalRKStepper, NativeMeanAccumulator
+from fr.sources import ConstantMassFlux
+from fr.time import ssprk43
 
 
 class RKBlockingTests(unittest.TestCase):
@@ -13,8 +14,7 @@ class RKBlockingTests(unittest.TestCase):
         self.model = Channel((5, 6, 3), forcing=0., re_tau=178.12,
                              lengths=(4*torch.pi, 4*torch.pi/3), bulk_velocity=15.67873098359455,)
         self.plan = GroupedFused(self.model, (3, 4, 2))
-        self.base = self.plan.make_rhs()
-        self.reference = NativeFluxStepper(self.model, self.base)
+        self.reference = ConstantMassFlux(self.model, self.plan.make_rhs())
         self.state = self.model.initial(.5).movedim(-1, 0).contiguous().movedim(0, -1)
 
     def test_local_multistep_and_pressure_constraint(self):
@@ -24,14 +24,14 @@ class RKBlockingTests(unittest.TestCase):
         original = self.state.clone()
         for step in range(12):
             dt = self.model.timestep(expected, .1)
-            expected = self.reference.advance(expected, 0., dt)
+            expected = ssprk43(self.reference, expected, 0., dt)
             actual = local.advance(actual, 0., dt)
             if step in (2, 5, 8):
                 expected = self.model.perturb(expected, .5, step)
                 actual = self.model.perturb(actual, .5, step)
 
-            self.assertTrue(torch.equal(actual, expected))
-            self.assertEqual(local.last_force, self.reference.last_force)
+            torch.testing.assert_close(actual, expected, rtol=1e-12, atol=1e-10)
+            self.assertAlmostEqual(local.last_force, float(self.reference.last_force), places=10)
             self.assertTrue(local.scan(actual, 1.2)[0])
             self.assertLess(abs(float(self.model.s.integral(actual[..., 1:2])[0])-initial_flux), 1e-9)
         self.assertTrue(torch.equal(self.state, original))

@@ -3,10 +3,9 @@ import unittest
 import torch
 
 from channel import Channel
-from grouped_convection import GroupedConvection
-from grouped_ldg import GroupedLDG
-from mass_flux import ConstantMassFlux
-from tensor_ops import ssprk43_add
+from fr.native.cartesian_ns import GroupedConvection, GroupedLDG
+from fr.sources import ConstantMassFlux
+from fr.time import ssprk43
 
 
 class MassFluxTests(unittest.TestCase):
@@ -44,7 +43,7 @@ class MassFluxTests(unittest.TestCase):
         flux = model.s.integral(state[..., 1:2])[0]
         dt = model.timestep(state, .1)
         for step in range(12):
-            state = ssprk43_add(controlled, state, step*dt, dt)
+            state = ssprk43(controlled, state, step*dt, dt)
             if step in (2, 5, 8):
                 state = model.perturb(state, .5, step)
             self.assertLess(abs(float(model.s.integral(state[..., 1:2])[0]-flux)), 1e-9)

@@ -3,7 +3,7 @@ import argparse
 import math
 from pathlib import Path
 import torch
-from fr.les import CartesianLESMixin
+from fr.les import CartesianLESMixin, SGS_MODELS
 from case.taylor_green_vortex.solve import TaylorGreenVortex, run as run_tgv
 
 
@@ -30,7 +30,7 @@ class TaylorGreenVortexLES(CartesianLESMixin, TaylorGreenVortex):
         return result
 
 
-def run(output='results/taylor_green_vortex_les', *, sgs_model='vreman', cv=.07, cs=.1, filter_ratio=1.,
+def run(output='results/taylor_green_vortex_les', *, sgs_model='vreman', cv=.07, cs=.1, cw=.5, filter_ratio=1.,
         turbulent_prandtl=.9, interface_flux='rusanov', anti_alias='none',
         quadrature_order=None, filter_width='dof', **kwargs):
     """Run the original convection baseline unless framework modes are selected."""
@@ -40,6 +40,8 @@ def run(output='results/taylor_green_vortex_les', *, sgs_model='vreman', cv=.07,
     model_options = dict(sgs_model=sgs_model, cv=cv, turbulent_prandtl=turbulent_prandtl)
     if sgs_model == 'smagorinsky':
         model_options['cs'] = cs
+    if sgs_model == 'wale':
+        model_options['cw'] = cw
     if filter_ratio != 1.:
         model_options['filter_ratio'] = filter_ratio
     if filter_width != 'dof':
@@ -54,9 +56,10 @@ def main():
     parser.add_argument('--mesh', type=Path, help='Cartesian JSON mesh; overrides cell counts')
     parser.add_argument('--n', type=int)
     parser.add_argument('--p', type=int, default=3)
-    parser.add_argument('--sgs', dest='sgs_model', choices=('none', 'vreman', 'smagorinsky'), default='vreman')
+    parser.add_argument('--sgs', dest='sgs_model', choices=SGS_MODELS, default='vreman')
     parser.add_argument('--cv', type=float, default=.07)
     parser.add_argument('--cs', type=float, default=.1)
+    parser.add_argument('--cw', type=float, default=.5)
     parser.add_argument('--filter-ratio', type=float, default=1., help='multiplier of selected SGS width')
     parser.add_argument('--filter-width', choices=('dof', 'gauss-center', 'half-dof'), default='dof')
     parser.add_argument('--interface-flux', choices=('rusanov', 'roe'), default='rusanov',
