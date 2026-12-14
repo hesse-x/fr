@@ -14,7 +14,8 @@ class TaylorGreenVortex(CartesianNavierStokes):
     """rho0=U0=L=R=1; Ma changes background pressure, never Re or velocity."""
     def __init__(self, cells=(64, 64, 64), p=3, *, reynolds=1600., mach=.3,
                  gamma=1.4, prandtl=.71, initialization='constant-density', device='cpu', anti_alias='none',
-                 quadrature_order=None, viscous_scheme='ldg', penalty=4., interface_flux='rusanov', mesh=None):
+                 quadrature_order=None, viscous_scheme='ldg', penalty=4., interface_flux='rusanov', mesh=None,
+                 inviscid=False):
         if not math.isfinite(reynolds) or reynolds <= 0:
             raise ValueError('positive finite Reynolds number required')
         if not math.isfinite(mach) or not 0 < mach < 1:
@@ -25,7 +26,7 @@ class TaylorGreenVortex(CartesianNavierStokes):
         self.reynolds, self.mach = reynolds, mach
         self.p0 = 1/(gamma*mach*mach)
         edges = None if mesh is None else CartesianMesh.read(mesh).require(cells, ((-math.pi, math.pi),)*3)
-        super().__init__(cells, ((-math.pi, math.pi),)*3, p, mu=1/reynolds, edges=edges,
+        super().__init__(cells, ((-math.pi, math.pi),)*3, p, mu=0. if inviscid else 1/reynolds, edges=edges,
                          gamma=gamma, prandtl=prandtl, device=device,
                          boundary='periodic', forcing=0., anti_alias=anti_alias,
                          quadrature_order=quadrature_order,
@@ -189,7 +190,7 @@ def run(output, *, cells=(64, 64, 64), p=3, reynolds=1600., mach=.3,
     targets = sorted(set(snapshot_times))
 
     def update_comparison():
-        if len(history) >= 2 and reynolds == 1600. and gamma == 1.4 and prandtl == .71:
+        if len(history) >= 2 and model.mu == 1/1600. and gamma == 1.4 and prandtl == .71:
             from .postprocess import compare_runs
             compare_runs([*map(Path, compare_with), output], output/'comparison', plot=plot)
 
@@ -285,6 +286,7 @@ def main():
     parser.add_argument('--reynolds', type=float, default=1600.)
     parser.add_argument('--initialization', choices=('constant-density', 'constant-temperature'), default='constant-density')
     parser.add_argument('--backend', choices=('native-p3', 'torch'), default='native-p3')
+    parser.add_argument('--inviscid', action='store_true', help='solve the periodic Euler equations')
     parser.add_argument('--interface-flux', choices=('rusanov', 'roe'), default='rusanov')
     parser.add_argument('--viscous-scheme', choices=('ldg', 'br1-penalty'), default='ldg')
     parser.add_argument('--penalty', type=float, default=4.)
@@ -304,10 +306,12 @@ def main():
     parser.add_argument('--no-plot', action='store_true')
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--compare-with', type=Path, nargs='*', default=[], help='include previous runs in reference comparisons')
-    parser.add_argument('--output', type=Path, default=Path('results/taylor_green_vortex/ma03-n64-p3-t10-stats100'))
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error('positive threads required')
+    if args.output is None:
+        args.output = Path('results/taylor_green_vortex')/('euler' if args.inviscid else 'ma03-n64-p3-t10-stats100')
     torch.set_num_threads(args.threads)
     if args.device == 'cpu':
         from fr.native.cartesian_ns.runtime import configure_cpu_memory_reuse
@@ -320,7 +324,8 @@ def main():
         final_time=args.time, cfl=args.cfl,
         max_dt=args.max_dt, max_steps=args.steps, diagnostic_interval=args.diagnostic_interval,
         checkpoint_interval=args.checkpoint_interval, snapshot_times=args.snapshot_times,
-        sample_points=args.sample_points, fields=not args.no_fields, plot=not args.no_plot, resume=args.resume, compare_with=args.compare_with)
+        sample_points=args.sample_points, fields=not args.no_fields, plot=not args.no_plot, resume=args.resume, compare_with=args.compare_with,
+        model_options={'inviscid': True} if args.inviscid else None)
 
 
 if __name__ == '__main__':

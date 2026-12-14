@@ -17,6 +17,8 @@
 
 ## 配置与初始场
 
+使用 `--inviscid` 可推进相同周期盒和初场的三维 Euler 方程，默认输出到 `results/taylor_green_vortex/euler`。`native-p3` 复用 3D Cartesian 分组对流和 SSPRK(4,3)，只用对流 CFL；也可使用 `--backend torch` 验证。
+
 | 项目 | 两组共同配置 |
 |---|---|
 | 区域与边界 | `[-π,π]³`，x/y/z三向周期，无固壁 |

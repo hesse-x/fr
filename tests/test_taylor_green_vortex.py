@@ -8,6 +8,8 @@ import unittest
 
 import numpy as np
 import torch
+from fr import CartesianFR, Euler
+from fr.fluxes import make_numerical_flux
 from case.taylor_green_vortex import TaylorGreenVortex
 from case.taylor_green_vortex.solve import run
 from case.taylor_green_vortex.postprocess import uniform_sample, spectrum, load_reference, compare_runs, write_csv
@@ -17,6 +19,27 @@ class TaylorGreenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         torch.set_num_threads(2)
+
+    def test_inviscid_tgv_uses_euler_and_native_rk(self):
+        model = TaylorGreenVortex((5, 3, 2), inviscid=True)
+        state = model.initial()
+        equation = Euler(3, model.eq.gamma)
+        grid = CartesianFR(model.s.cells, model.s.bounds, model.s.p, periodic=True,
+                           flux=equation.flux, speed=equation.speed,
+                           numerical_flux=make_numerical_flux('rusanov', equation))
+        native = model.make_stepper('native-p3', group_packet=1)
+        self.assertIsNone(native.plan.viscous)
+        torch.testing.assert_close(native.plan(state), grid.rhs(state), atol=2e-12, rtol=1e-11)
+        torch.testing.assert_close(model.rhs(state), grid.rhs(state), atol=2e-12, rtol=1e-11)
+        valid, dt = native.scan(state, .3)
+        self.assertTrue(valid)
+        self.assertAlmostEqual(dt, grid.timestep(state, .3))
+        advanced, valid, next_dt = native.advance_finish(state, 0., dt, .3)
+        self.assertTrue(valid)
+        self.assertAlmostEqual(next_dt, grid.timestep(advanced, .3))
+        torch.testing.assert_close(advanced, model.make_stepper('torch')(state, 0., dt),
+                                   atol=2e-12, rtol=1e-11)
+        self.assertEqual(model.diagnostics(advanced)['epsilon_viscous'], 0.)
 
     def test_initialization_and_periodicity(self):
         for initialization in ('constant-density', 'constant-temperature'):

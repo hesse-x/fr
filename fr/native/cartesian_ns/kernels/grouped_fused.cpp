@@ -4,6 +4,13 @@
 #include "scratch.hpp"
 #include <atomic>
 #include <mutex>
+#include <type_traits>
+
+#if FR_NS_INVISCID
+static constexpr bool inviscid=true;
+#else
+static constexpr bool inviscid=false;
+#endif
 
 template<bool RK>
 static void fused_impl(const double* input,double* output,int64_t elements,
@@ -18,7 +25,8 @@ static void fused_impl(const double* input,double* output,int64_t elements,
         int conv_capacity=fr_convection::scratch_capacity(max_cells,max_faces);
         int ldg_capacity=(4*max_primitive+(16+fr_sgs::extra_fields)*max_active+5*max_owned)*64;
         auto& conv_scratch=fr_scratch::buffer(conv_capacity,0);
-        auto& ldg_scratch=fr_scratch::buffer(ldg_capacity,1);
+        double* ldg_scratch=nullptr;
+        if constexpr(!inviscid) ldg_scratch=fr_scratch::buffer(ldg_capacity,1).data();
         double local[8]={};
         auto run_group=[&](int64_t g) {
             auto value=fr_convection::group(input,elements,g,
@@ -30,20 +38,46 @@ static void fused_impl(const double* input,double* output,int64_t elements,
                 static_cast<const double*>(conv[10]),static_cast<const double*>(conv[11]),
                 constants[0],conv_scratch.data(),timing ? local:nullptr,
                 static_cast<const double*>(conv[12]),static_cast<const double*>(conv[13]),jet,time);
-            auto finish=[&](auto sink) {
-            fr_viscous::group<true,decltype(sink)>(input,value.result,output,elements,g,
-                static_cast<const int64_t*>(ldg[0]),static_cast<const int64_t*>(ldg[1]),
-                static_cast<const int64_t*>(ldg[2]),static_cast<const int64_t*>(ldg[3]),
-                static_cast<const double*>(ldg[4]),static_cast<const double*>(ldg[5]),
-                static_cast<const double*>(ldg[6]),static_cast<const double*>(ldg[7]),
-                static_cast<const double*>(ldg[8]),static_cast<const double*>(ldg[9]),
-                static_cast<const double*>(ldg[10]),constants[0],constants[1],constants[2],
-                constants[3],constants[4],ldg_scratch.data(),timing ? local+3:nullptr,
-                sink,nullptr,{constants[5],constants[6],constants[7]},jet,time);
-            };
-            if constexpr(RK) finish(fr_output::PartialRK{original,value.packed,pending,
-                                                        value.count*64,coefficient,combined});
-            else finish(fr_output::Raw{});
+            if constexpr(inviscid) {
+                auto offsets=static_cast<const int64_t*>(conv[0]);
+                auto cells=static_cast<const int64_t*>(conv[1]);
+                if constexpr(RK) {
+                    constexpr int nodes=fr_convection::N;
+                    const int stride=value.count*nodes;
+                    const fr_output::PartialRK sink{original,value.packed,pending,stride,coefficient,combined};
+                    auto write=[&](auto component) {
+                        constexpr int c=decltype(component)::value;
+                        for(int e=0;e<value.count;++e) {
+                            int64_t at=cells[offsets[g]+e]*nodes;
+                            for(int n=0;n<nodes;n+=4)
+                                sink.put<c>(output,elements*nodes,at+n,e*nodes+n,
+                                    simd::load(value.result+c*stride+e*nodes+n));
+                        }
+                    };
+                    write(std::integral_constant<int,0>{});
+                    write(std::integral_constant<int,1>{});
+                    write(std::integral_constant<int,2>{});
+                    write(std::integral_constant<int,3>{});
+                    write(std::integral_constant<int,4>{});
+                } else {
+                    fr_convection::scatter(value.result,output,elements,g,offsets,cells);
+                }
+            } else {
+                auto finish=[&](auto sink) {
+                    fr_viscous::group<true,decltype(sink)>(input,value.result,output,elements,g,
+                        static_cast<const int64_t*>(ldg[0]),static_cast<const int64_t*>(ldg[1]),
+                        static_cast<const int64_t*>(ldg[2]),static_cast<const int64_t*>(ldg[3]),
+                        static_cast<const double*>(ldg[4]),static_cast<const double*>(ldg[5]),
+                        static_cast<const double*>(ldg[6]),static_cast<const double*>(ldg[7]),
+                        static_cast<const double*>(ldg[8]),static_cast<const double*>(ldg[9]),
+                        static_cast<const double*>(ldg[10]),constants[0],constants[1],constants[2],
+                        constants[3],constants[4],ldg_scratch,timing ? local+3:nullptr,
+                        sink,nullptr,{constants[5],constants[6],constants[7]},jet,time);
+                };
+                if constexpr(RK) finish(fr_output::PartialRK{original,value.packed,pending,
+                                                            value.count*64,coefficient,combined});
+                else finish(fr_output::Raw{});
+            }
         };
         if(packet==0) {
             for(int64_t g=begin;g<end;++g) run_group(g);
