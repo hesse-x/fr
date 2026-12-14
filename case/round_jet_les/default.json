@@ -80,6 +80,7 @@
     "initial_flow": "laminar",
     "slice_every": 10000,
     "flux": "rusanov",
+    "sgs_model": "wale",
     "p": 3,
     "cfl": 1.6,
     "threads": 8,

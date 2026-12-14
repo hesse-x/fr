@@ -1,9 +1,8 @@
 import unittest
 import torch
 from channel import Channel
-from grouped_convection import GroupedConvection
-from grouped_ldg import GroupedLDG
-from tensor_ops import ssprk43_add
+from fr.native.cartesian_ns import GroupedConvection, GroupedLDG
+from fr.time import ssprk43
 
 
 class GroupedLDGTests(unittest.TestCase):
@@ -52,8 +51,8 @@ class GroupedLDGTests(unittest.TestCase):
         dt = model.timestep(state)
         reference, actual = state, state
         for i in range(16):
-            reference = ssprk43_add(model.rhs, reference, i*dt, dt)
-            actual = ssprk43_add(rhs, actual, i*dt, dt)
+            reference = ssprk43(model.rhs, reference, i*dt, dt)
+            actual = ssprk43(rhs, actual, i*dt, dt)
         torch.testing.assert_close(actual, reference, atol=1e-10, rtol=1e-12)
         self.assertTrue(model.eq.valid(actual))
         zero = torch.zeros((*model.s.shape, 3), dtype=torch.float64)

@@ -4,8 +4,7 @@ import unittest
 import torch
 
 from channel import Channel
-from grouped_fused import GroupedFused
-from native_step import NativeLocalRKStepper, NativeMeanAccumulator
+from fr.native.cartesian_ns import GroupedFused, NativeLocalRKStepper, NativeMeanAccumulator
 
 
 class BoundarySplitTests(unittest.TestCase):

@@ -3,7 +3,7 @@ import unittest
 import torch
 
 from channel import Channel
-from native_step import NativeMeanAccumulator
+from fr.native.cartesian_ns import NativeMeanAccumulator
 
 
 class NativeMeanTests(unittest.TestCase):

@@ -35,9 +35,13 @@ class TaylorGreenLESTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Smagorinsky(cs, pr)
 
-    def test_smagorinsky_native_and_hifiles_width(self):
-        model = TaylorGreenVortexLES((3, 2, 2), sgs_model='smagorinsky', cs=.1,
-                                    filter_ratio=2.)
+    def test_smagorinsky_and_wale_native_and_hifiles_width(self):
+        for sgs_model, coefficient in (('smagorinsky', dict(cs=.1)), ('wale', dict(cw=.42))):
+            with self.subTest(sgs_model=sgs_model):
+                self.check_native_sgs(sgs_model, coefficient)
+
+    def check_native_sgs(self, sgs_model, coefficient):
+        model = TaylorGreenVortexLES((3, 2, 2), sgs_model=sgs_model, filter_ratio=2., **coefficient)
         self.assertAlmostEqual(float(model.delta), 2*(model.s.cell_width(0, variables=False)*
             model.s.cell_width(1, variables=False)*model.s.cell_width(2, variables=False))**(1/3)/4)
         state = model.initial()

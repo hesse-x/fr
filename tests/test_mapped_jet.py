@@ -47,15 +47,20 @@ class MappedJetTests(unittest.TestCase):
                            {(2,1):'inlet', (2,2):'outlet', (2,3):'ambient'})
 
     def test_affine_mapped_rhs_and_rk_match_cartesian(self):
+        for sgs_model in ('wale', 'none', 'vreman', 'smagorinsky'):
+            with self.subTest(sgs_model=sgs_model):
+                self.check_affine_mapped_rhs_and_rk(sgs_model)
+
+    def check_affine_mapped_rhs_and_rk(self, sgs_model):
         shape = (5, 2, 2)
         edges = build_mesh(shape, length=2., half_width=1.,
                            axial_stretch=0., transverse_stretch=0.)
-        model = RoundJetLES(edges, outlet='nscbc', modal_filter='none')
+        model = RoundJetLES(edges, outlet='nscbc', modal_filter='none', sgs_model=sgs_model)
         geometry = self.geometry(edges)
         native = MappedJetStepper(
             geometry, [shape], eq=model.eq, pressure=model.pressure,
             shear_width=model.shear_width, disturbance=model.disturbance, nozzle_radius=NOZZLE_RADIUS,
-            outlet='nscbc', threads=1, group_packet=2, modal_filter=False)
+            outlet='nscbc', threads=1, group_packet=2, modal_filter=False, sgs_model=sgs_model)
         x, y, z = model.s.coords
         velocity = torch.stack((.2*y+.03*x.sin(), .02*z.cos(), .015*x.sin()), -1)
         state = model.soa(model.eq.conservative(1.+.01*x.cos(), velocity,

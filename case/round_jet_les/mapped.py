@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 from fr import HexGeometry, NavierStokes
+from fr.les import SGS_MODELS
 from fr.native.mapped_jet import MAPPED_GROUP_PACKET, MappedJetStepper
 from fr.operators import operators
 
@@ -85,10 +86,12 @@ class ExtrudedProbes:
 
 class MappedRoundJetLES:
     def __init__(self, path, *, reynolds, mach, shear_width, disturbance, modal_filter, outlet,
-                 initial_flow='rest'):
+                 initial_flow='rest', sgs_model='wale'):
         if (not all(math.isfinite(v) and v > 0 for v in (reynolds, mach, shear_width))
                 or not math.isfinite(disturbance) or disturbance < 0):
             raise ValueError('invalid jet Reynolds number, Mach number or inlet profile')
+        if sgs_model not in SGS_MODELS:
+            raise ValueError('SGS model must be none, vreman, smagorinsky or wale')
         path = Path(path)
         self.mesh = HexGeometry.read(path)
         with path.open('rb') as stream:
@@ -100,6 +103,7 @@ class MappedRoundJetLES:
         self.pressure = 1/(self.eq.gamma*mach**2)
         self.interface_flux = 'rusanov'
         self.modal_filter_name = modal_filter
+        self.sgs_model = sgs_model
         self.outlet = outlet
         self.initial_flow = initial_flow
         surface_tags = {name: tag for (dim, tag), name in self.mesh.physical_names.items() if dim == 2}
@@ -151,7 +155,7 @@ class MappedRoundJetLES:
             self.mesh, self.block_shapes, eq=self.eq, pressure=self.pressure,
             shear_width=self.shear_width, disturbance=self.disturbance, nozzle_radius=NOZZLE_RADIUS,
             outlet=self.outlet, threads=torch.get_num_threads(), group_packet=group_packet,
-            modal_filter=self.modal_filter_name != 'none', split_geometry=True)
+            modal_filter=self.modal_filter_name != 'none', split_geometry=True, sgs_model=self.sgs_model)
         if self.initial_flow == 'laminar':
             # Ten inlet periods finish the ramp and preserve all forcing phases.
             self.stepper.inlet_time_offset = 10.

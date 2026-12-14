@@ -6,8 +6,8 @@ from pathlib import Path
 import subprocess
 
 import torch
-from fr.time import ssprk43_stages
 
+from ..rk import advance_ssprk43
 from .native_build import header_bytes, compiler_flags
 from .validation import validate_model
 
@@ -34,9 +34,7 @@ def load_library():
     p, i, d, n = ctypes.c_void_p, ctypes.c_int, ctypes.c_double, ctypes.c_int64
     lib.flux_force.argtypes = [p, p, p, n]
     lib.flux_force.restype = d
-    lib.flux_rk_update.argtypes = [p, p, p, p, n, d, d, i]
-    lib.flux_rk_update.restype = None
-    lib.flux_rk_finalize.argtypes = lib.flux_rk_update.argtypes
+    lib.flux_rk_finalize.argtypes = [p, p, p, p, n, d, d, i]
     lib.flux_rk_finalize.restype = None
     lib.state_scan.argtypes = [p, p, n, d, p]
     lib.state_scan.restype = None
@@ -74,12 +72,19 @@ class NativeMeanAccumulator:
                                      self.count, self.gamma, .5*dt)
 
 
-class NativeFluxStepper:
-    def __init__(self, model, base_rhs, *, constant_mass_flux=True):
+class NativeLocalRKStepper:
+    """Finish three RK components inside each group and defer two until G is known.
+
+    Pending stores the energy and streamwise momentum residuals. Global stage
+    barriers preserve the dependencies between cells.
+    """
+    def __init__(self, model, plan, *, constant_mass_flux=True):
+        if plan.model is not model:
+            raise ValueError('native plan and stepper must share the same NS model')
         validate_model(model)
         if (constant_mass_flux and model.forcing != 0) or model.s.p != 3 or model.s.z.device.type != 'cpu':
             raise ValueError('expected CPU p=3 Cartesian NS; constant flux needs forcing=0')
-        self.model, self.base_rhs = model, base_rhs
+        self.model, self.plan = model, plan
         self.constant_mass_flux = bool(constant_mass_flux)
         self.library = load_library()
         self.cells = model.s.cells
@@ -94,6 +99,12 @@ class NativeFluxStepper:
         self.diffusion_factor = (model.s.p+1)**4*sum(float(h.min())**-2 for h in model.s.widths)*max(
             4/3*model.mu, model.kappa*(model.eq.gamma-1))*model.viscous_config.timestep_factor
         self.last_force = None
+        self.modal_filter = None
+        if getattr(model, 'modal_filter', None) is not None:
+            from .modal_filter import NativeCartesianModalFilter
+            self.modal_filter = NativeCartesianModalFilter(model)
+        self.pending = torch.empty((2, *model.s.shape), dtype=torch.float64).movedim(0, -1)
+        self._stages = None
 
     def __call__(self, state, t, dt):
         return self.advance(state, t, dt)
@@ -131,48 +142,7 @@ class NativeFluxStepper:
     def _diffusion_ratio(self, state, t=0.):
         if getattr(self.model, 'sgs', None) is None:
             return 1.
-        plan = getattr(self, 'plan', None)
-        if plan is not None:
-            return plan.viscous.diffusion_ratio(state, t)
-        if not hasattr(self, '_sgs_viscous'):
-            from .grouped_ldg import GroupedViscous
-            self._sgs_viscous = GroupedViscous(self.model)
-        return self._sgs_viscous.diffusion_ratio(state, t)
-
-    def advance(self, state, t, dt):
-        self._check_time(t, dt)
-        self.check(state)
-        original, stage = state, state
-        # Native source application and RK algebra share one output pass.
-        for stage_time, coefficient, combined in ssprk43_stages(t, dt):
-            rhs = self.base_rhs(stage, stage_time)
-            self.last_force = self._force(rhs)
-            output = torch.empty_strided(stage.shape, stage.stride(), dtype=stage.dtype)
-            arguments = (original.data_ptr(), stage.data_ptr(), rhs.data_ptr(), output.data_ptr(),
-                         self.count, self.last_force, coefficient, int(combined))
-            self.library.flux_rk_update(*arguments)
-            stage = output
-        return stage
-
-
-class NativeLocalRKStepper(NativeFluxStepper):
-    """Finish three RK components inside the RHS group; defer two until G is known.
-
-    Pending stores [energy RHS, streamwise momentum RHS], so the original
-    deterministic flux_force reduction and arithmetic order are unchanged.
-    Global stage barriers and all intercell dependencies are retained.
-    """
-    def __init__(self, model, plan, *, constant_mass_flux=True):
-        if plan.model is not model:
-            raise ValueError('native plan and stepper must share the same NS model')
-        super().__init__(model, None, constant_mass_flux=constant_mass_flux)
-        self.plan = plan
-        self.modal_filter = None
-        if getattr(model, 'modal_filter', None) is not None:
-            from .modal_filter import NativeCartesianModalFilter
-            self.modal_filter = NativeCartesianModalFilter(model)
-        self.pending = torch.empty((2, *model.s.shape), dtype=torch.float64).movedim(0, -1)
-        self._stages = None
+        return self.plan.viscous.diffusion_ratio(state, t)
 
     @staticmethod
     def _overlaps(left, right):
@@ -196,16 +166,29 @@ class NativeLocalRKStepper(NativeFluxStepper):
         """Return an independent full-step state unless a distinct output is supplied."""
         self._check_time(t, dt)
         self.check(state)
-        original, stage = state, state
-        for (stage_time, coefficient, combined), output in zip(ssprk43_stages(t, dt), self._buffers(state, out)):
+        return self._advance_fused(state, t, dt, out)[0]
+
+    def _advance_fused(self, state, t, dt, out, *, cfl=None, integral=None):
+        outputs = self._buffers(state, out)
+        result = (ctypes.c_double*3)() if cfl is not None else None
+
+        def advance_stage(original, stage, output, index, stage_time, coefficient, combined):
             self.plan.rk_stage(original, stage, output, self.pending, coefficient, combined, stage_time)
             self.last_force = self._force(self.pending)
-            self.library.flux_rk_finalize(original.data_ptr(), stage.data_ptr(), self.pending.data_ptr(),
-                output.data_ptr(), self.count, self.last_force, coefficient, int(combined))
-            if self.modal_filter is not None:
-                self.modal_filter.apply(output)
-            stage = output
-        return stage
+            if result is not None and index == len(outputs)-1:
+                self.library.flux_rk_finish(original.data_ptr(), stage.data_ptr(), self.pending.data_ptr(),
+                    output.data_ptr(), self.widths.data_ptr(), integral.data_ptr() if integral is not None else None,
+                    self.elements, self.last_force, coefficient, int(combined), self.model.eq.gamma,
+                    .5*dt, result)
+            else:
+                self.library.flux_rk_finalize(original.data_ptr(), stage.data_ptr(), self.pending.data_ptr(),
+                    output.data_ptr(), self.count, self.last_force, coefficient, int(combined))
+                if self.modal_filter is not None:
+                    self.modal_filter.apply(output)
+            return True
+
+        advance_ssprk43(state, t, dt, outputs, advance_stage)
+        return outputs[-1], result
 
     def advance_finish(self, state, t, dt, cfl, integral=None, *, out=None):
         """Fuse final source update, validity, next CFL and optional moments.
@@ -233,25 +216,9 @@ class NativeLocalRKStepper(NativeFluxStepper):
             if valid and integral is not None:
                 NativeMeanAccumulator(self.model).add(integral, state, output, dt)
             return output, valid, next_dt
-        original, stage = state, state
-        stages = zip(ssprk43_stages(t, dt), self._buffers(state, out))
-        for index, ((stage_time, coefficient, combined), output) in enumerate(stages):
-            self.plan.rk_stage(original, stage, output, self.pending, coefficient, combined, stage_time)
-            self.last_force = self._force(self.pending)
-            if index == 3:
-                result = (ctypes.c_double*3)()
-                self.library.flux_rk_finish(original.data_ptr(), stage.data_ptr(), self.pending.data_ptr(),
-                    output.data_ptr(), self.widths.data_ptr(), integral.data_ptr() if integral is not None else None,
-                    self.elements, self.last_force, coefficient, int(combined), self.model.eq.gamma,
-                    .5*dt, result)
-                valid = bool(result[2])
-                next_dt = min(cfl/((2*self.model.s.p+1)*result[1]),
-                              cfl*result[0]/self.diffusion_factor) if valid else float('nan')
-            else:
-                self.library.flux_rk_finalize(original.data_ptr(), stage.data_ptr(), self.pending.data_ptr(),
-                    output.data_ptr(), self.count, self.last_force, coefficient, int(combined))
-            stage = output
-        if valid and getattr(self.model, 'sgs', None) is not None:
-            next_dt = min(cfl/((2*self.model.s.p+1)*result[1]),
-                          cfl*result[0]/(self.diffusion_factor*self._diffusion_ratio(stage, t+dt)))
-        return stage, valid, next_dt
+        output, result = self._advance_fused(state, t, dt, out, cfl=cfl, integral=integral)
+        if not result[2]:
+            return output, False, float('nan')
+        next_dt = min(cfl/((2*self.model.s.p+1)*result[1]),
+                      cfl*result[0]/(self.diffusion_factor*self._diffusion_ratio(output, t+dt)))
+        return output, True, next_dt

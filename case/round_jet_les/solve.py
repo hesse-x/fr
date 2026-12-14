@@ -1,4 +1,4 @@
-"""Open-domain FR/LDG round jet with WALE LES."""
+"""Open-domain FR/LDG round jet with configurable SGS closure."""
 import argparse
 from functools import wraps
 import math
@@ -8,7 +8,7 @@ import time
 import torch
 
 from fr import CartesianMesh
-from fr.les import CartesianLESMixin
+from fr.les import CartesianLESMixin, SGS_MODELS
 from fr.modal_filter import CartesianModalFilter
 from fr.native.mapped_jet import MAPPED_GROUP_PACKET
 from fr.navier_stokes import CartesianNavierStokes
@@ -22,7 +22,7 @@ class RoundJetLES(CartesianLESMixin, CartesianNavierStokes):
 
     def __init__(self, mesh, p=3, *, reynolds=6e5, mach=.5, shear_width=.12,
                  disturbance=.03, interface_flux='rusanov', modal_filter='hifiles',
-                 outlet='characteristic'):
+                 outlet='characteristic', sgs_model='wale'):
         if any(not math.isfinite(v) or v <= 0 for v in (reynolds, mach, shear_width)):
             raise ValueError('positive finite Reynolds number, Mach number and shear width required')
         if not math.isfinite(disturbance) or disturbance < 0:
@@ -40,7 +40,7 @@ class RoundJetLES(CartesianLESMixin, CartesianNavierStokes):
         self.disturbance = disturbance
         self.outlet = outlet
         super().__init__(mesh.cells, mesh.bounds, p, edges=mesh.edges, mu=1/reynolds,
-                         sgs_model='wale', interface_flux=interface_flux,
+                         sgs_model=sgs_model, interface_flux=interface_flux,
                          reference_state=(1., 0., 0., 0., self.pressure/(1.4-1)),
                          boundary='open', inviscid_boundary=self._inviscid_boundary,
                          viscous_boundary=self._viscous_boundary)
@@ -187,6 +187,7 @@ def run(model, output, *, final_time, cfl, sample_from, sample_interval,
     config = dict(**mesh_config, p=model.s.p, mu=model.mu,
                   mach=model.mach, shear_width=model.shear_width, disturbance=model.disturbance,
                   flux=model.interface_flux, modal_filter=model.modal_filter_name, backend=backend,
+                  sgs_model=model.sgs_model,
                   cfl=cfl, sample_from=sample_from, sample_interval=sample_interval)
     if sample_from_step is not None:
         config['sample_from_step'] = sample_from_step
@@ -236,7 +237,7 @@ def run(model, output, *, final_time, cfl, sample_from, sample_interval,
                 raise ValueError('full-field statistics must start with a fresh averaging window')
             started_field_statistics = True
             saved_config = dict(saved_config, full_field_statistics=True)
-        if saved_config != config:
+        if {'sgs_model': 'wale', **saved_config} != config:
             raise ValueError('checkpoint mesh, numerical or sampling configuration differs')
         if not reset_samples:
             samples.total.copy_(saved['sample_sum'])
@@ -409,6 +410,7 @@ def main():
     parser.add_argument('--shear-width', type=float, default=.12)
     parser.add_argument('--disturbance', type=float, default=.03)
     parser.add_argument('--flux', choices=('roe', 'rusanov'), default='rusanov')
+    parser.add_argument('--sgs', dest='sgs_model', choices=SGS_MODELS, default='wale')
     parser.add_argument('--modal-filter', choices=('none', 'hifiles'), default='hifiles')
     parser.add_argument('--outlet', choices=('characteristic', 'nscbc', 'nscbc-3d',
                                              'nscbc-3d-open', 'nscbc-3d-unified', 'nscbc-3d-ambient'),
@@ -486,7 +488,8 @@ def main():
         parser.error('group-packet must be nonnegative, within int32 range, and zero for Torch')
     torch.set_num_threads(args.threads)
     physical = dict(reynolds=args.reynolds, mach=args.mach, shear_width=args.shear_width,
-                    disturbance=args.disturbance, modal_filter=args.modal_filter, outlet=args.outlet)
+                    disturbance=args.disturbance, modal_filter=args.modal_filter, outlet=args.outlet,
+                    sgs_model=args.sgs_model)
     if args.hex_mesh:
         from .mapped import MappedRoundJetLES
         if configured_mesh is not None:

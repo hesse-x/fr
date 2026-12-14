@@ -1,7 +1,7 @@
 """Constant-mass-flux, coarse-grid channel LES with explicit SGS viscosity."""
 from importlib import import_module
 from pathlib import Path
-from fr.les import CartesianLESMixin
+from fr.les import CartesianLESMixin, SGS_MODELS
 
 _dns = import_module('case.channel-dns.long_run')
 
@@ -36,7 +36,7 @@ def configure_parser(parser):
     parser.add_argument('--filter-order', type=int, default=2)
     parser.add_argument('--max-wall-y-plus', type=float, default=5.,
                         help='reference nearest-wall Gauss point limit (default: 5)')
-    parser.add_argument('--sgs', dest='sgs_model', choices=('wale', 'vreman', 'smagorinsky', 'none'), default='wale')
+    parser.add_argument('--sgs', dest='sgs_model', choices=SGS_MODELS, default='wale')
     parser.add_argument('--cw', type=float, default=.5)
     parser.add_argument('--cv', type=float, default=.07)
     parser.add_argument('--cs', type=float, default=.1)

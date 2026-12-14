@@ -3,11 +3,9 @@ import unittest
 import torch
 
 from channel import Channel
-from grouped_convection import GroupedConvection
-from grouped_ldg import GroupedLDG
-from mass_flux import ConstantMassFlux
-from native_step import NativeFluxStepper
-from tensor_ops import ssprk43_add
+from fr.native.cartesian_ns import GroupedConvection, GroupedLDG
+from fr.sources import ConstantMassFlux
+from fr.time import ssprk43
 
 
 class NativeStepTests(unittest.TestCase):
@@ -17,7 +15,7 @@ class NativeStepTests(unittest.TestCase):
                              lengths=(4*torch.pi, 4*torch.pi/3), bulk_velocity=15.67873098359455,)
         self.base = GroupedLDG(self.model, (4, 4, 8)).make_rhs(
             GroupedConvection(self.model, (4, 2, 4)))
-        self.native = NativeFluxStepper(self.model, self.base)
+        self.native = self.model.make_stepper('native-p3', constant_mass_flux=True)
         self.state = self.model.initial(.5).movedim(-1, 0).contiguous().movedim(0, -1)
 
     def test_runtime_thread_changes(self):
@@ -51,7 +49,7 @@ class NativeStepTests(unittest.TestCase):
         flux = self.model.s.integral(actual[..., 1:2])[0]
         for step in range(16):
             dt = self.model.timestep(reference, .1)
-            reference = ssprk43_add(reference_rhs, reference, step*dt, dt)
+            reference = ssprk43(reference_rhs, reference, step*dt, dt)
             actual = self.native.advance(actual, step*dt, dt)
             if step in (3, 7, 11):
                 reference = self.model.perturb(reference, .5, step)

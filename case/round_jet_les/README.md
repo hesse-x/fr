@@ -43,6 +43,8 @@
 
 时间单位为 `D/Uj`。默认 `Re_D=600000`、环境声速定义的 `Ma=0.5`、入口 tanh 参数 `0.12D`。数值设置为 `p=3`、`CFL=1.6`、Rusanov、LDG、SSPRK(4,3)、WALE（`Cw=0.5, Prt=0.9`）及 HiFiLES 模态滤波（阈值 0.1、系数 36、阶数 2）。默认 `native-hex-p3`，场数据使用 CPU FP64 SoA。原生编译要求同 [channel-les](../channel-les/README.md)。显式指定 `--backend torch` 可运行笛卡尔参考实现。
 
+三个后端均可用 `--sgs {wale,vreman,smagorinsky,none}` 选择闭合。Vreman 和 Smagorinsky 分别使用 `Cv=0.07` 和 `Cs=0.1`，`none` 只使用分子黏度，黏性 CFL 扫描仍计入分子扩散。曲六面体后端在初始化时记录轴对齐仿射单元和一般映射单元的类型。两个原生后端共用 SSPRK(4,3) 阶段调度，并在初始化时选取对应 SGS 的 C++ 模板实例。检查点记录 SGS 模型，早期检查点按 WALE 读取。
+
 [default.json](default.json) 保存网格几何、流向坐标和求解参数。默认网格为长 `25D`、半径 `10D` 的圆柱，周向 36 格、外环径向每侧 10 层、中心块 `9 × 9`、流向 64 层。径向 tanh 参数为 2.1，全域有 28,224 个六面体。启动命令会根据配置生成或核对 `mesh.msh`。默认发展到 200,000 步，每 1,000 步保存检查点。
 
 ```bash

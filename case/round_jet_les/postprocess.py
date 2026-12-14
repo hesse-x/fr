@@ -188,7 +188,9 @@ class JetSamples:
         (output/'summary.json').write_text(json.dumps(dict(
             **metadata, elapsed_seconds=elapsed,
             profiles='time mean' if self.count else 'instantaneous', field_statistics=field_file,
-            cells=self.model.s.cells, p=self.model.s.p, sgs='WALE',
+            cells=self.model.s.cells, p=self.model.s.p,
+            sgs={'wale': 'WALE', 'vreman': 'Vreman', 'smagorinsky': 'Smagorinsky',
+                 'none': 'none'}[self.model.sgs_model],
             reynolds_D=1/self.model.mu, shear_width_D=self.model.shear_width,
             mach=self.model.mach, disturbance=self.model.disturbance, cfl=cfl,
             flux=self.model.interface_flux, modal_filter=self.model.modal_filter_name,
