@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 
 import torch
+from fr.flow_stepper import FlowStepper
 from fr import CartesianNavierStokes, CartesianMesh
 
 
@@ -184,9 +185,10 @@ def run(output, *, cells=(64, 64, 64), p=3, reynolds=1600., mach=.3,
                 compare_with=[str(Path(path)) for path in compare_with],
                 normalization='rho0=U0=L=R=1; time=t*U0/L; volume means',
                 implementation=stepper.plan.metadata if backend == 'native-p3' else 'torch reference'))
+    flow = FlowStepper(stepper, U, cfl, time=t, step=step,
+                       torch_model=model if backend == 'torch' else None)
     rhs = stepper.plan if backend == 'native-p3' else model.rhs
     started = time.perf_counter()
-    next_dt = None
     targets = sorted(set(snapshot_times))
 
     def update_comparison():
@@ -231,30 +233,13 @@ def run(output, *, cells=(64, 64, 64), p=3, reynolds=1600., mach=.3,
     observe()
     if any(abs(t-v) < 1e-12 for v in targets):
         snapshot()
+
+    def next_snapshot(now):
+        return next((v for v in targets if v > now+1e-12), final_time)
+
     try:
-        while t < final_time and (max_steps is None or step < max_steps):
-            if next_dt is None:
-                if backend == 'native-p3':
-                    valid, next_dt = stepper.scan(U, cfl)
-                    if not valid:
-                        raise RuntimeError('invalid state before step')
-                else:
-                    if not model.eq.valid(U):
-                        raise RuntimeError('invalid state before step')
-                    next_dt = model.timestep(U, cfl)
-            future = [v for v in targets if v > t+1e-12]
-            endpoint = min(final_time, future[0]) if future else final_time
-            dt = min(next_dt, endpoint-t, max_dt if max_dt is not None else math.inf)
-            if not math.isfinite(dt) or dt <= 0 or t+dt == t:
-                raise RuntimeError('invalid time step')
-            if backend == 'native-p3':
-                candidate, valid, next_dt = stepper.advance_finish(U, t, dt, cfl)
-            else:
-                candidate = stepper(U, t, dt)
-                valid, next_dt = model.eq.valid(candidate), None
-            if not valid:
-                raise RuntimeError(f'nonphysical state at step {step+1}; previous checkpoint retained')
-            U, t, step = candidate, min(t+dt, endpoint), step+1
+        for U, t, step, dt in flow.steps(final_time=final_time, max_steps=max_steps,
+                                         max_dt=max_dt, next_event=next_snapshot):
             at_snapshot = any(abs(t-v) < 1e-12 for v in targets)
             if step % diagnostic_interval == 0 or at_snapshot or t == final_time:
                 observe()

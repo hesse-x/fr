@@ -13,6 +13,7 @@ from time import perf_counter
 import torch
 
 from .cartesian_mesh import CartesianMesh
+from .flow_stepper import FlowStepper
 from .gmsh import generate_mesh
 from .native.cartesian_ns.runtime import configure_cpu_memory_reuse
 from .time import ssprk43
@@ -99,26 +100,9 @@ def native_steps(model, cfl, backend, *, constant_mass_flux=False, group_packet=
     else:
         step = model.make_stepper(backend, constant_mass_flux=constant_mass_flux)
     state = model.soa(model.initial())
-    output = torch.empty_like(state) if mapped else None
-    time = 0.
-    valid, next_dt = step.scan(state, cfl, t=time)
-    if not valid:
-        raise RuntimeError('nonphysical initial state')
-
-    def advance():
-        nonlocal state, time, next_dt, output
-        while True:
-            dt = next_dt
-            candidate, valid, next_dt = step.advance_finish(state, time, dt, cfl, out=output)
-            if valid:
-                if mapped:
-                    output = state
-                state, time = candidate, time+dt
-                return dt
-            if not mapped or not 0 < next_dt < dt:
-                raise RuntimeError('nonphysical state after a complete RK step')
-
-    return advance
+    flow = FlowStepper(step, state, cfl)
+    flow.scan()
+    return flow.advance
 
 
 def tgv(_directory, quick, mode):

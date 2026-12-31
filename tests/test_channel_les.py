@@ -77,24 +77,25 @@ class ChannelLESTests(unittest.TestCase):
         from fr.native.cartesian_ns.native_step import NativeLocalRKStepper
         runner = import_module('case.channel-les.solve')
         calls = []
-        def advance(native, state, t, dt, cfl, integral=None):
-            candidate = state.clone(memory_format=torch.preserve_format)
-            calls.append(t)
+        def advance(native, state, t, dt, cfl, integral=None, *, out):
+            candidate = out.copy_(state)
+            calls.append((state.data_ptr(), out.data_ptr()))
             if len(calls) == 3:
                 candidate[..., 4] = 0.
             return candidate, len(calls) < 3, dt
         with tempfile.TemporaryDirectory() as directory:
             argv = ['channel-les', '--cells', '2', '6', '2', '--steps', '3',
-                    '--threads', '2', '--output', directory]
+                    '--threads', '2', '--failure-history-steps', '2', '--output', directory]
             with patch('sys.argv', argv), patch.object(NativeLocalRKStepper, 'advance_finish', advance), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as log:
                 with self.assertRaisesRegex(RuntimeError, 'nonphysical state on step 3'):
                     runner.main()
+            self.assertEqual(calls[2][1], calls[0][0])
             self.assertIn('nonpositive_pressure', log.getvalue())
             failure = json.loads((Path(directory)/'failure.json').read_text())
             self.assertEqual(failure['failed_step'], 3)
-            self.assertEqual(failure['history_steps'], [0, 1, 2])
+            self.assertEqual(failure['history_steps'], [1, 2])
             history = torch.load(Path(directory)/'failure_history.pt', weights_only=False)
-            self.assertEqual([s['step'] for s in history['history']], [0, 1, 2])
+            self.assertEqual([s['step'] for s in history['history']], [1, 2])
             self.assertTrue(bool((history['history'][-1]['U'][..., 4] > 0).all()))
             self.assertTrue(bool((history['failed_state'][..., 4] == 0).all()))
             self.assertFalse((Path(directory)/'checkpoint.pt').exists())

@@ -7,6 +7,7 @@ import time
 
 import torch
 
+from fr.flow_stepper import FlowStepper
 from fr import CartesianMesh
 from fr.les import CartesianLESMixin, SGS_MODELS
 from fr.modal_filter import CartesianModalFilter
@@ -272,11 +273,11 @@ def run(model, output, *, final_time, cfl, sample_from, sample_interval,
     seeded_start = False
     if backend != 'torch':
         state = model.soa(state)
-        writable = torch.empty_like(state)
         seeded_start = apply_shear_seed()
-        valid, next_dt = advance.scan(state, cfl, t=t)
-        if not valid:
-            raise RuntimeError('nonphysical starting state')
+    flow = FlowStepper(advance, state, cfl, time=t, step=step,
+                       torch_model=model if backend == 'torch' else None)
+    if backend != 'torch':
+        flow.scan()
     if sample_from_step == step and first_sample_time is None:
         first_sample_time = last_sample_time = t
         last_sample_step = step
@@ -321,36 +322,14 @@ def run(model, output, *, final_time, cfl, sample_from, sample_interval,
         save_checkpoint()
     if step and slice_every and step % slice_every == 0:
         write_velocity_slice(model, state, output, step)
-    while t < final_time and (max_steps is None or step < max_steps):
-        if backend == 'torch':
-            next_dt = model.timestep(state, cfl, t=t)
-        dt = min(next_dt, final_time-t)
-        if t < next_sample < t+dt:
-            dt = next_sample-t
-        if not math.isfinite(dt) or dt <= 0 or t+dt == t:
-            raise RuntimeError(f'invalid step size at step {step}, t={t:g}')
-        if backend != 'torch':
-            _, valid, next_dt = advance.advance_finish(state, t, dt, cfl, out=writable)
-            if valid:
-                state, writable = writable, state
-            elif mapped and 0 < next_dt < dt:
-                filter_retries += 1
-                continue
-        else:
-            state = advance(state, t, dt)
-            valid = model.eq.valid(state)
-        if not valid:
-            raise RuntimeError(f'nonphysical state at step {step+1}, t={t+dt:g}')
-        previous_time = t
-        t += dt
-        step += 1
+    for state, t, step, dt in flow.steps(final_time=final_time, max_steps=max_steps,
+                                         next_event=lambda now: next_sample):
+        filter_retries += flow.retries
         if fwh is not None:
-            fwh.record(state,t,writable,previous_time)
+            fwh.record(state, t, flow.previous, flow.previous_time)
         seeded = apply_shear_seed()
         if seeded:
-            valid, next_dt = advance.scan(state,cfl,t=t)
-            if not valid:
-                raise RuntimeError(f'nonphysical state after shear seed at step {step}')
+            flow.scan()
         if step == sample_from_step:
             first_sample_time = last_sample_time = t
             last_sample_step = step

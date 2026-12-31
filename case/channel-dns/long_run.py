@@ -1,6 +1,5 @@
 """Resumable constant-mass-flux channel DNS using the fixed native fast path."""
 import argparse
-from collections import deque
 import json
 import math
 import os
@@ -12,6 +11,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from importlib import import_module
 Channel = import_module('case.channel-dns.channel').Channel
+from fr.flow_stepper import FlowStepper
 from fr.native.cartesian_ns import NativeMeanAccumulator
 from fr.native.cartesian_ns.native_build import locality_options
 from fr.native.cartesian_ns.runtime import configure_cpu_memory_reuse
@@ -231,11 +231,7 @@ def main(*, model_class=Channel, configure_parser=None, model_options=None,
 
     status('starting')
     print(f'start pid={process_id()} step={step} target={args.steps} CFL={args.cfl} threads={args.threads}', flush=True)
-    next_dt = None
     failure_details = {}
-    recent_states = deque(maxlen=args.failure_history_steps)
-    if recent_states.maxlen:
-        recent_states.append(dict(step=step, time=t, dt=None, U=U))
 
     def report_invalid(state, failed_step, stage, dt=None):
         details = dict(failed_step=failed_step, stage=stage, time=t, dt=dt, cfl=args.cfl,
@@ -243,39 +239,25 @@ def main(*, model_class=Channel, configure_parser=None, model_options=None,
             invalid_state=state_failure_details(model, state))
         if state is not U:
             details['previous_state'] = state_failure_details(model, U)
-        if recent_states.maxlen:
+        if flow.history.maxlen:
             history_path = args.output/'failure_history.pt'
             save_checkpoint(history_path, dict(config=config, edges=model.s.edges,
-                history=list(recent_states), failed_step=failed_step, failed_time=t,
+                history=list(flow.history), failed_step=failed_step, failed_time=t,
                 dt=dt, failed_stage=stage, failed_state=state))
             details['history_file'] = history_path.name
-            details['history_steps'] = [entry['step'] for entry in recent_states]
+            details['history_steps'] = [entry['step'] for entry in flow.history]
         failure_details.update(details)
         print('FATAL nonphysical state: '+json.dumps(details, allow_nan=False),
               file=sys.stderr, flush=True)
         return details
 
+    flow = FlowStepper(native, U, args.cfl, time=t, step=step,
+                       history_steps=args.failure_history_steps, on_invalid=report_invalid)
     try:
-        while step < args.steps:
-            if next_dt is None:
-                valid, next_dt = native.scan(U, args.cfl)
-                if not valid:
-                    report_invalid(U, step, 'input scan')
-                    raise RuntimeError(f'nonphysical state on step {step}')
-            dt = next_dt
-            if not math.isfinite(dt) or dt <= 0 or t+dt == t:
-                raise RuntimeError('invalid time step')
-            sampling = step >= args.sample_start_step
-            candidate, valid, next_dt = native.advance_finish(U, t, dt, args.cfl,
-                                                             field_integral if sampling else None)
-            if not valid:
-                report_invalid(candidate, step+1, 'completed SSPRK43 output', dt)
-                raise RuntimeError(f'nonphysical state on step {step+1}; see fatal state diagnostics')
-            if sampling:
+        for U, t, step, dt in flow.steps(max_steps=args.steps, integral=field_integral,
+                                         sample_start_step=args.sample_start_step):
+            if step > args.sample_start_step:
                 duration += dt
-            U, t, step = candidate, t+dt, step+1
-            if recent_states.maxlen:
-                recent_states.append(dict(step=step, time=t, dt=dt, U=U))
             if step % args.interval == 0:
                 diagnostic = turbulence(model, U, step, t)
                 diagnostic['mass_relative_change'] = diagnostic['mass']/mass0-1
@@ -287,7 +269,7 @@ def main(*, model_class=Channel, configure_parser=None, model_options=None,
                 print(f'turbulence step={step} time={t:.8g} intensity={diagnostic["turbulence_intensity"]:.8g} rms={diagnostic["component_rms"]}', flush=True)
                 if step <= args.perturb_until:
                     U = model.perturb(U, args.perturbation, step//args.interval)
-                    next_dt = None
+                    flow.replace_state(U)
                     perturbations.append(dict(step=step, time=t, amplitude=args.perturbation, kind='kick'))
                     print(f'perturbation injected step={step}', flush=True)
                 checkpoint()
@@ -304,7 +286,7 @@ def main(*, model_class=Channel, configure_parser=None, model_options=None,
         filter_backend = getattr(native, 'modal_filter', None)
         failed_filter_state = getattr(filter_backend, 'failed_state', None)
         if not failure_details and failed_filter_state is not None:
-            report_invalid(failed_filter_state, step+1, 'RK modal filter', dt)
+            report_invalid(failed_filter_state, step+1, 'RK modal filter', flow.dt)
         status('failed')
         atomic_json(args.output/'failure.json', dict(step=step, time=t, error=repr(error)) | failure_details)
         raise

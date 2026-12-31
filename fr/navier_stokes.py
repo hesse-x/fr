@@ -122,7 +122,7 @@ class CartesianNavierStokes:
         result[..., -1] += self.forcing*U[..., 1]/U[..., 0]
         return result
 
-    def timestep(self, U, cfl=.1):
+    def timestep(self, U, cfl=.1, *, t=0.):
         return self.eq.timestep(self.s, U, cfl, viscous_factor=self.viscous_config.timestep_factor)
 
     def make_stepper(self, preset='torch', *, constant_mass_flux=False,

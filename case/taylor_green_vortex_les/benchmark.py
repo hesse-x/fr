@@ -9,6 +9,7 @@ import time
 
 import torch
 from .solve import TaylorGreenVortexLES
+from fr.flow_stepper import FlowStepper
 from fr.native.cartesian_ns.runtime import configure_cpu_memory_reuse
 
 
@@ -17,27 +18,23 @@ def measure(n, sgs_model, steps, cfl):
     model = TaylorGreenVortexLES((n,)*3, sgs_model=sgs_model)
     state = model.initial()
     stepper = model.make_stepper('native-p3')
-    valid, dt = stepper.scan(state, cfl)
-    if not valid:
-        raise RuntimeError('invalid initial state')
-    # Warm compiled code and buffers before measuring; retain initial state.
+    # Keep the initial state unchanged for the separate scan measurements.
+    warmup = FlowStepper(stepper, state.clone(), cfl)
     for _ in range(3):
-        _, valid, _ = stepper.advance_finish(state, 0., dt, cfl)
-        if not valid:
-            raise RuntimeError('invalid warmup')
+        warmup.advance()
+    del warmup
+    flow = FlowStepper(stepper, state, cfl)
     scans = []
     for _ in range(steps):
         started = time.perf_counter()
-        stepper.scan(state, cfl)
+        flow.scan()
         scans.append(time.perf_counter()-started)
-    durations, t = [], 0.
+    durations = []
     for _ in range(steps):
         started = time.perf_counter()
-        state, valid, next_dt = stepper.advance_finish(state, t, dt, cfl)
+        flow.advance()
         durations.append(time.perf_counter()-started)
-        if not valid:
-            raise RuntimeError('invalid measured step')
-        t, dt = t+dt, next_dt
+    t = flow.time
     return dict(cells=[n]*3, p=3, sgs=sgs_model, cfl=cfl, steps=steps,
                 scan_seconds_median=statistics.median(scans),
                 full_step_seconds_mean=statistics.mean(durations),

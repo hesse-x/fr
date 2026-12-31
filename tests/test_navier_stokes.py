@@ -103,7 +103,8 @@ class NavierStokesTests(unittest.TestCase):
         torch.testing.assert_close(native(state, 0., dt), expected(state, 0., dt), rtol=1e-13, atol=1e-12)
 
     def test_reject_unsupported_native_and_invalid_parameters(self):
-        for parameters in ({'mu': 0.}, {'mu': float('nan')}, {'prandtl': 0.}, {'gamma': float('nan')}):
+        self.assertEqual(NavierStokes(mu=0.).kappa, 0.)
+        for parameters in ({'mu': -1.}, {'mu': float('nan')}, {'prandtl': 0.}, {'gamma': float('nan')}):
             with self.assertRaises(ValueError):
                 NavierStokes(**parameters)
         for parameters in ({'p': 2},):

@@ -38,7 +38,15 @@ python -m fr.compressible --dim 3 --equation ns --model sgs --sgs wale -- --n 8 
 python -m fr.compressible --dim 3 --equation ns --model rans --rans-model k-epsilon -- --no-plot
 ```
 
+### 三维时间推进
+
+TGV、槽道和圆射流共用 [FlowStepper](../fr/flow_stepper.py)。`steps()` 按 CFL 选步长，在采样、快照或终止时刻截断，只在成功推进后返回状态、时间、绝对步数和实际步长。曲网格射流触发滤波限步时，公共循环从上一个已接受状态缩步重试。算例负责统计、扰动和检查点。
+
+原生后端默认轮换两块完整步状态。槽道默认保留最近 5 步供故障诊断，循环复用移出历史窗口的缓冲区，设置 `--failure-history-steps 0` 后使用双缓冲。需要长期保留的状态应在下一步前调用 `clone()`。直接调用笛卡尔原生内核的 `advance_finish` 时，省略 `out` 仍会返回独立状态。
+
 ### CPU 单步基准
+
+下列基准中的三维原生算例均使用双缓冲，不保留故障历史。
 
 ```bash
 python -m fr.bench_fluid --threads 8 --output results/fluid-bench.json

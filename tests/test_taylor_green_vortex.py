@@ -156,6 +156,24 @@ class TaylorGreenTests(unittest.TestCase):
             torch.save(checkpoint, legacy/'checkpoint.pt')
             run(legacy, **options, resume=True)
 
+    def test_native_run_alternates_two_states(self):
+        from unittest.mock import patch
+        from fr.native.cartesian_ns.native_step import NativeLocalRKStepper
+
+        advance = NativeLocalRKStepper.advance_finish
+        buffers = []
+
+        def record(stepper, state, t, dt, cfl, *, out):
+            buffers.append((state.data_ptr(), out.data_ptr()))
+            return advance(stepper, state, t, dt, cfl, out=out)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(NativeLocalRKStepper, 'advance_finish', record):
+            run(Path(tmp), cells=(2, 2, 2), final_time=1., max_steps=4,
+                snapshot_times=(), fields=False, plot=False)
+        a, b = buffers[0]
+        self.assertNotEqual(a, b)
+        self.assertEqual(buffers, [(a, b), (b, a)] * 2)
+
     def test_statistics_frequency_and_checkpoint_separation(self):
         with tempfile.TemporaryDirectory() as tmp:
             options = dict(cells=(3, 3, 3), final_time=.08, cfl=.3, checkpoint_interval=2,

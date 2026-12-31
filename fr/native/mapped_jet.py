@@ -150,6 +150,8 @@ def _open_face_weights(tags, cells, face, nodes, positions, nozzle_radius, shear
 class MappedJetStepper:
     """Grouped FR/LDG with shared viscous traces and deferred face corrections."""
 
+    supports_retry = True
+
     def __init__(self, mesh, block_shapes, *, eq, pressure, shear_width, disturbance,
                  nozzle_radius, outlet, threads, modal_filter,
                  group_packet=MAPPED_GROUP_PACKET, split_geometry=False, sgs_model='wale'):

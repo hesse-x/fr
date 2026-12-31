@@ -13,6 +13,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from channel import Channel
+from fr.flow_stepper import FlowStepper
 from fr.native.cartesian_ns import NativeMeanAccumulator
 from fr.native.cartesian_ns.runtime import configure_cpu_memory_reuse
 
@@ -44,8 +45,8 @@ def main():
     native = model.make_stepper('native-p3', constant_mass_flux=True, boundary_mode=args.boundary_mode)
     plan = native.plan
     integral = NativeMeanAccumulator(model).zeros()
-    valid, dt = native.scan(state, 1.2)
-    assert valid
+    flow = FlowStepper(native, state, 1.2)
+    flow.scan()
     totals = {}
     def wrap(name, function):
         def timed(*arguments):
@@ -57,11 +58,10 @@ def main():
     plan.library.grouped_fused_rk = wrap('rhs_and_local_rk', plan.library.grouped_fused_rk)
     for name in ('flux_force', 'flux_rk_finalize', 'flux_rk_finish'):
         setattr(native.library, name, wrap(name, getattr(native.library, name)))
+
     def step():
-        nonlocal state, dt
-        state, valid, dt = native.advance_finish(state, 0., dt, 1.2, integral)
-        if not valid:
-            raise RuntimeError('nonphysical benchmark state')
+        flow.advance(integral=integral)
+
     for _ in range(args.warmup):
         step()
     totals.clear()

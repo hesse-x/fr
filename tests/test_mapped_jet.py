@@ -13,6 +13,7 @@ from case.round_jet_les.mapped import MappedRoundJetLES
 from case.round_jet_les.perturbation import ShearSeeds
 from case.round_jet_les.solve import RoundJetLES
 from fr.hex_geometry import HexGeometry
+from fr.flow_stepper import FlowStepper
 from fr.native.mapped_jet import MappedJetStepper
 
 
@@ -168,6 +169,14 @@ class MappedJetTests(unittest.TestCase):
         self.assertEqual(scanned_stages, [1])
         self.assertAlmostEqual(retry, .9*dt/4)
         torch.testing.assert_close(state, saved, atol=0., rtol=0.)
+
+        flow = FlowStepper(native, state, 1.6, step=7, history_steps=2)
+        accepted = list(flow.steps(max_steps=8))
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(flow.retries, 1)
+        self.assertAlmostEqual(flow.time, retry)
+        self.assertEqual([item['step'] for item in flow.history], [7, 8])
+        torch.testing.assert_close(flow.previous, saved, atol=0., rtol=0.)
 
         native._filter = lambda source: (True, False)
         scanned_stages.clear()
